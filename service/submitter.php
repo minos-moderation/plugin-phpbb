@@ -307,7 +307,7 @@ class submitter
 			return null;
 		}
 		// The digest goes in before the request: a verdict may overtake the gateway's 202.
-		if (!$this->store->mark_sending((int) $row['post_id'], (int) $row['revision'], md5($text)))
+		if (!$this->store->mark_sending((int) $row['post_id'], (int) $row['revision'], md5($text), $this->settings->profile()))
 		{
 			return null;
 		}

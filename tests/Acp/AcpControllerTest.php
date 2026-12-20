@@ -343,6 +343,32 @@ final class AcpControllerTest extends TestCase
 			$this->template->vars['MINOS_PAUSE']);
 	}
 
+	public function testTheConsentIsOffByDefaultAndTheFormExplainsWhatLeavesTheForum(): void
+	{
+		$this->show(new FormRequest());
+
+		self::assertFalse($this->template->vars['S_MINOS_CONSENT']);
+		self::assertFalse($this->template->vars['S_MINOS_TEXT_LOST']);
+		$explain = $this->board->language->lang('MINOS_CONSENT_EXPLAIN');
+		self::assertStringContainsString('Domyślnie wyłączone', $explain);
+		self::assertStringContainsString('bramy Wergiliusz', $explain, 'where the text goes');
+		self::assertStringContainsString('3000 znaków', $explain, 'what is sent');
+		self::assertStringContainsString('wycofanie', $explain, 'switching it off');
+	}
+
+	public function testALostConsentedTextAndWhatWaitsAreShown(): void
+	{
+		$this->board->settings->record_text_lost(1798000000);
+		$this->board->report_queue->queue_withdrawal(\minos\moderation\service\report_store::ALL, '', time());
+
+		$this->show(new FormRequest());
+
+		self::assertTrue($this->template->vars['S_MINOS_TEXT_LOST']);
+		self::assertSame($this->board->language->lang('MINOS_TEXT_LOST', gmdate('Y-m-d H:i', 1798000000)), $this->template->vars['MINOS_TEXT_LOST']);
+		self::assertTrue($this->template->vars['S_MINOS_REPORTS_WAIT']);
+		self::assertSame($this->board->language->lang('MINOS_REPORTS_WAIT', 0, 1), $this->template->vars['MINOS_REPORTS_WAIT']);
+	}
+
 	public function testSwitchedOnWithoutAKeyThePageSaysWhatIsMissing(): void
 	{
 		$this->board->configure(array(), array(settings::API_KEY => ''));
@@ -471,7 +497,7 @@ final class AcpControllerTest extends TestCase
 
 	private function show(FormRequest $request, ?\phpbb\controller\helper $helper = null): void
 	{
-		$controller = new acp($this->board->settings, $this->board->store, $this->board->forum, $request, $this->template, $this->board->language,
+		$controller = new acp($this->board->settings, $this->board->store, $this->board->forum, $this->board->reporter, $this->board->report_queue, $request, $this->template, $this->board->language,
 			$this->board->log, new \phpbb\user(), $helper ?: new \phpbb\controller\helper(), './', 'php');
 		$controller->display('index.php?i=minos');
 	}

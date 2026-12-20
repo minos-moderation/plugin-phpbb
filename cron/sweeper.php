@@ -11,6 +11,8 @@
 namespace minos\moderation\cron;
 
 use minos\moderation\service\pending_store;
+use minos\moderation\service\report_sender;
+use minos\moderation\service\report_store;
 use minos\moderation\service\settings;
 use minos\moderation\service\submitter;
 use minos\moderation\service\verdict_applier;
@@ -61,6 +63,12 @@ class sweeper extends \phpbb\cron\task\base
 	/** @var \minos\moderation\platform\forum */
 	protected $forum;
 
+	/** @var report_store */
+	protected $reports;
+
+	/** @var report_sender */
+	protected $sender;
+
 	/**
 	 * @param \phpbb\config\config $config    phpBB's configuration (the last run).
 	 * @param settings             $settings  The administrator's settings.
@@ -68,10 +76,14 @@ class sweeper extends \phpbb\cron\task\base
 	 * @param submitter            $submitter Sends posts to the gateway.
 	 * @param verdict_applier      $applier   Applies outcomes.
 	 * @param \minos\moderation\platform\forum $forum The error log for a row that fails.
+	 * @param report_store         $reports   The queues of reports and withdrawals.
+	 * @param report_sender        $sender    Sends them.
 	 */
 	public function __construct(\phpbb\config\config $config, settings $settings, pending_store $store, submitter $submitter,
-		verdict_applier $applier, \minos\moderation\platform\forum $forum)
+		verdict_applier $applier, \minos\moderation\platform\forum $forum, report_store $reports, report_sender $sender)
 	{
+		$this->reports = $reports;
+		$this->sender = $sender;
 		$this->forum = $forum;
 		$this->config = $config;
 		$this->settings = $settings;
@@ -122,10 +134,22 @@ class sweeper extends \phpbb\cron\task\base
 	 */
 	public function sweep($now)
 	{
-		$done = array('applied' => 0, 'timed_out' => 0, 'resubmitted' => 0, 'pruned' => 0);
+		$done = array('applied' => 0, 'timed_out' => 0, 'resubmitted' => 0, 'pruned' => 0, 'reported' => 0, 'withdrawn' => 0);
 		// First and whatever the switch (A8): one DELETE of finished rows only, so nothing a
 		// switched-off extension keeps waiting (queued, pending, received) is touched.
 		$done['pruned'] = $this->store->prune($now - self::RETENTION_S);
+		// Also whatever the switch: a report, text included, is forgotten 30 days after it was
+		// queued (A8), and a withdrawal of consent is sent and sent again until the gateway
+		// confirms it (R6; F3 holds back submitting, not taking consent back).
+		try
+		{
+			$done['pruned'] += $this->reports->prune($now - self::RETENTION_S);
+			$done['withdrawn'] = $this->sender->send_withdrawals($now);
+		}
+		catch (\Throwable $e)
+		{
+			$this->forum->log_failure('withdraw', 0);
+		}
 		if (!$this->settings->enabled())
 		{
 			return $done;
@@ -161,6 +185,14 @@ class sweeper extends \phpbb\cron\task\base
 			$due = $this->store->due($now, self::BATCH);
 			$this->submitter->submit($due, $now);
 			$done['resubmitted'] = count($due);
+			try
+			{
+				$done['reported'] = $this->sender->send_reports($now);
+			}
+			catch (\Throwable $e)
+			{
+				$this->forum->log_failure('report', 0);
+			}
 		}
 
 		return $done;

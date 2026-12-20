@@ -10,6 +10,11 @@
 
 namespace minos\moderation;
 
+use minos\moderation\service\curl_transport;
+use minos\moderation\service\report_sender;
+use minos\moderation\service\report_store;
+use minos\moderation\service\settings;
+
 /**
  * The extension's entry point for phpBB's extension manager.
  */
@@ -60,5 +65,78 @@ class ext extends \phpbb\extension\base
 			$messages[] = $language->lang($key);
 		}
 		return $messages;
+	}
+
+	/**
+	 * Disabling: the consent is taken back first (shared rule R7), once, before anything is
+	 * switched off. Never blocks: a withdrawal the gateway does not confirm now stays queued.
+	 *
+	 * @param mixed $old_state The state the last step left.
+	 * @return mixed False when done.
+	 */
+	public function disable_step($old_state)
+	{
+		if ($old_state === false)
+		{
+			$this->withdraw_everything();
+		}
+		return parent::disable_step($old_state);
+	}
+
+	/**
+	 * Deleting the extension's data: the consent is taken back first (shared rule R7), once,
+	 * while the tables still exist. Never blocks the uninstall on the network: one request
+	 * with a short time limit; when it does not come back with the gateway's `200`, the
+	 * withdrawal dies with the table, and the README says what that leaves at the review.
+	 *
+	 * @param mixed $old_state The state the last step left.
+	 * @return mixed False when done.
+	 */
+	public function purge_step($old_state)
+	{
+		if ($old_state === false)
+		{
+			$this->withdraw_everything();
+		}
+		return parent::purge_step($old_state);
+	}
+
+	/**
+	 * The request's transport (a seam for tests).
+	 *
+	 * @return \minos\moderation\service\transport_interface
+	 */
+	protected function transport()
+	{
+		return new curl_transport();
+	}
+
+	/**
+	 * Queues the withdrawal of everything (`wszystkie: true`) and tries to send it once, with
+	 * phpBB's own services only: the extension's are not in the container of a disabled
+	 * extension. Whatever goes wrong - no key, no table, no network - is left behind.
+	 *
+	 * @return void
+	 */
+	protected function withdraw_everything()
+	{
+		try
+		{
+			$prefix = (string) $this->container->getParameter('core.table_prefix');
+			$settings = new settings($this->container->get('config'), $this->container->get('config_text'));
+			if (!$settings->can_call())
+			{
+				return;
+			}
+			$store = new report_store($this->container->get('dbal.conn'), $prefix . 'minos_reports', $prefix . 'minos_withdrawals');
+			$now = time();
+			$store->queue_withdrawal(report_store::ALL, '', $now);
+			$sender = new report_sender($settings, $store, $this->transport());
+			$sender->send_withdrawals($now);
+		}
+		catch (\Throwable $e)
+		{
+			// Not blocking: the withdrawal that was queued stays queued, or is gone with its table.
+		}
 	}
 }

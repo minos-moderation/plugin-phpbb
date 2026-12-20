@@ -168,7 +168,7 @@ final class SignatureTraceTest extends TestCase
 	private function page(): array
 	{
 		$template = new MemoryTemplate();
-		$controller = new acp($this->board->settings, $this->board->store, $this->board->forum, new FormRequest(), $template, $this->board->language,
+		$controller = new acp($this->board->settings, $this->board->store, $this->board->forum, $this->board->reporter, $this->board->report_queue, new FormRequest(), $template, $this->board->language,
 			$this->board->log, new \phpbb\user(), new \phpbb\controller\helper(), './', 'php');
 		$controller->display('index.php?i=minos');
 		return $template->vars;
@@ -179,7 +179,7 @@ final class SignatureTraceTest extends TestCase
 	 */
 	private function save(array $fields): void
 	{
-		$controller = new acp($this->board->settings, $this->board->store, $this->board->forum, new FormRequest($fields + array(
+		$controller = new acp($this->board->settings, $this->board->store, $this->board->forum, $this->board->reporter, $this->board->report_queue, new FormRequest($fields + array(
 			'minos_enabled'        => '1',
 			'minos_gateway_url'    => Board::GATEWAY,
 			'minos_api_key'        => '',

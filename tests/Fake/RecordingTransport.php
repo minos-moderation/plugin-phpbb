@@ -21,7 +21,8 @@ class RecordingTransport implements transport_interface
 	{
 		$this->requests[] = array('url' => $url, 'headers' => $headers, 'body' => $body, 'timeout' => $timeout_s);
 		$ids = array();
-		foreach (json_decode($body, true)['elementy'] as $item)
+		$decoded = json_decode($body, true);
+		foreach (is_array($decoded) && isset($decoded['elementy']) ? $decoded['elementy'] : array() as $item)
 		{
 			$ids[] = $item['id'];
 		}
@@ -29,6 +30,15 @@ class RecordingTransport implements transport_interface
 		{
 			$answer = array_shift($this->script);
 			return is_callable($answer) ? $answer($ids) : $answer;
+		}
+		// Unscripted: the gateway counts a report, confirms a withdrawal, accepts a post.
+		if (substr($url, -strlen('/zgloszenia/wycofanie')) === '/zgloszenia/wycofanie')
+		{
+			return array('status' => 200, 'body' => json_encode(array('wycofano' => true)));
+		}
+		if (substr($url, -strlen('/zgloszenia')) === '/zgloszenia')
+		{
+			return array('status' => 200, 'body' => json_encode(array('zliczone' => true, 'przekazanie' => 'przekazane')));
 		}
 		return array('status' => 202, 'body' => json_encode(array('przyjete' => $ids)));
 	}
@@ -54,6 +64,37 @@ class RecordingTransport implements transport_interface
 			$error['element'] = $element;
 		}
 		$this->script[] = array('status' => $status, 'body' => json_encode(array('blad' => $error)));
+	}
+
+	/**
+	 * Requests to one of the gateway's routes, decoded.
+	 *
+	 * @param string $path The route, e.g. `/api/v1/b2b/zgloszenia`.
+	 * @return array<int,array{request:array,body:array<string,mixed>}> In the order sent.
+	 */
+	public function to($path)
+	{
+		$found = array();
+		foreach ($this->requests as $request)
+		{
+			if (substr($request['url'], -strlen($path)) === $path)
+			{
+				$found[] = array('request' => $request, 'body' => json_decode($request['body'], true));
+			}
+		}
+		return $found;
+	}
+
+	/**
+	 * Scripts a bare answer (a status and a JSON body).
+	 *
+	 * @param int                 $status
+	 * @param array<string,mixed> $body
+	 * @return void
+	 */
+	public function answer($status, array $body)
+	{
+		$this->script[] = array('status' => $status, 'body' => json_encode($body));
 	}
 
 	/**

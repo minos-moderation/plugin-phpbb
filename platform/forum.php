@@ -684,6 +684,33 @@ class forum
 	}
 
 	/**
+	 * The posts one `set_post_visibility()` call changed in a topic, when it was given no post
+	 * ids (a whole topic soft-deleted or restored): phpBB stamps every post it changes with the
+	 * acting user and the call's time (`post_delete_user`, `post_delete_time`).
+	 *
+	 * @param int $topic_id   The topic.
+	 * @param int $visibility The visibility the call gave.
+	 * @param int $user_id    Who acted.
+	 * @param int $time       The call's moment.
+	 * @return array<int,int> The post ids.
+	 */
+	public function posts_changed_by($topic_id, $visibility, $user_id, $time)
+	{
+		$ids = array();
+		$result = $this->db->sql_query('SELECT post_id FROM ' . $this->posts_table . '
+			WHERE topic_id = ' . (int) $topic_id . '
+				AND post_visibility = ' . (int) $visibility . '
+				AND post_delete_user = ' . (int) $user_id . '
+				AND post_delete_time = ' . (int) $time);
+		while ($row = $this->db->sql_fetchrow($result))
+		{
+			$ids[] = (int) $row['post_id'];
+		}
+		$this->db->sql_freeresult($result);
+		return $ids;
+	}
+
+	/**
 	 * The board's user groups, for the ACP, in the order phpBB's own group lists use: the
 	 * special groups (guests, registered users, newly registered users, ...) first.
 	 *

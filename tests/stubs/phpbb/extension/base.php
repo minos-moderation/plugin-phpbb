@@ -19,4 +19,26 @@ class base
 	{
 		return true;
 	}
+
+	/**
+	 * phpBB's: nothing to do, finished.
+	 *
+	 * @param mixed $old_state
+	 * @return bool
+	 */
+	public function disable_step($old_state)
+	{
+		return false;
+	}
+
+	/**
+	 * phpBB's (reverting the migrations, one a step): the stub finishes at once.
+	 *
+	 * @param mixed $old_state
+	 * @return bool
+	 */
+	public function purge_step($old_state)
+	{
+		return false;
+	}
 }

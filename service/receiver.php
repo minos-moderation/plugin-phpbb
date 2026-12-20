@@ -105,7 +105,7 @@ class receiver
 		// A row of another revision, or one that is not waiting, fails the conditional update.
 		$verdict = ($payload['status'] === WebhookPayload::ASSESSED) ? (string) $payload['kwalifikacja'] : WebhookPayload::UNASSESSED;
 		$recorded = $this->store->record_verdict($post_id, $revision, $verdict, $payload['kategorie'],
-			$payload['wsparcie'], $payload['ocenzurowany'], '', (int) $now);
+			$payload['wsparcie'], $payload['ocenzurowany'], '', (int) $now, $payload['wersja']);
 		if (!$recorded && $payload['wsparcie'])
 		{
 			// Not applied (the post was edited since, or the row moved on), but the signal is

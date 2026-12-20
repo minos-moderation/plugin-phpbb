@@ -253,11 +253,13 @@ class pending_store
 	 * @param int    $post_id  The post.
 	 * @param int    $revision The revision being sent.
 	 * @param string $sent_md5 The MD5 of the text being sent.
+	 * @param string $profile  The profile it is assessed on, kept for a later report (R2).
 	 * @return bool False when the row is not queued under that revision (nothing to send).
 	 */
-	public function mark_sending($post_id, $revision, $sent_md5)
+	public function mark_sending($post_id, $revision, $sent_md5, $profile = '')
 	{
-		return $this->update(array('sent_md5' => (string) $sent_md5), $post_id, $revision, array(self::QUEUED), false);
+		return $this->update(array('sent_md5' => (string) $sent_md5, 'sent_profile' => self::code($profile)),
+			$post_id, $revision, array(self::QUEUED), false);
 	}
 
 	/**
@@ -311,9 +313,11 @@ class pending_store
 	 * @param string             $error_code The refusal's code, for {@see VERDICT_REFUSED}.
 	 * @param int                $now        Unix seconds: when the gateway's outcome arrived
 	 *     (`received_at`); the extension's own outcomes arrive from nowhere and keep 0.
+	 * @param string|null        $wersja     The verdict's `wersja` (16 hex characters), kept for a
+	 *     later report of it (R2); null or anything else is kept as none.
 	 * @return bool False when the row is unknown, of another revision, or already has one.
 	 */
-	public function record_verdict($post_id, $revision, $verdict, array $categories, $support, $masked, $error_code = '', $now = 0)
+	public function record_verdict($post_id, $revision, $verdict, array $categories, $support, $masked, $error_code = '', $now = 0, $wersja = null)
 	{
 		$labels = array();
 		foreach ($categories as $label)
@@ -331,6 +335,7 @@ class pending_store
 			'masked_text' => is_string($masked) ? $masked : '',
 			'error_code'  => self::code($error_code),
 			'received_at' => self::is_own_outcome($verdict) ? 0 : (int) $now,
+			'wersja'      => (is_string($wersja) && preg_match('/^[0-9a-f]{16}$/', $wersja)) ? $wersja : '',
 		), $post_id, $revision, self::OPEN, false, array(self::PUBLISHED, self::HELD), !self::is_own_outcome($verdict));
 	}
 
@@ -479,6 +484,24 @@ class pending_store
 	}
 
 	/**
+	 * Records the label a moderator's decision gave a post (`decided`), once per change: false
+	 * when the row already carries it (a repeated event of the same decision) or is another
+	 * revision. A reversal is a change, so it is recorded again (R5).
+	 *
+	 * @param int    $post_id  The post.
+	 * @param int    $revision The revision the verdict belongs to.
+	 * @param string $label    `bezpieczne` or `zablokowane`.
+	 * @return bool
+	 */
+	public function set_decided($post_id, $revision, $label)
+	{
+		$this->db->sql_query('UPDATE ' . $this->table . " SET decided = '" . $this->db->sql_escape(self::code($label)) . "'
+			WHERE post_id = " . (int) $post_id . ' AND revision = ' . (int) $revision . "
+				AND decided <> '" . $this->db->sql_escape(self::code($label)) . "'");
+		return $this->db->sql_affectedrows() === 1;
+	}
+
+	/**
 	 * Closes a row whose post no longer waits (approved by a moderator, deleted, gone).
 	 *
 	 * @param int $post_id  The post.
@@ -541,6 +564,8 @@ class pending_store
 					'approved_at'  => 0,
 					'approved_md5' => '',
 					'received_at'  => 0,
+					'wersja'       => '',
+					'decided'      => '',
 				)) . '
 				WHERE post_id = ' . (int) $post_id . '
 					AND ' . $which;
@@ -598,6 +623,8 @@ class pending_store
 				'approved_at'  => 0,
 				'approved_md5' => '',
 				'received_at'  => 0,
+				'wersja'       => '',
+				'decided'      => '',
 			)) . '
 			WHERE ' . $this->db->sql_in_set('status', self::OPEN));
 		return (int) $this->db->sql_affectedrows();

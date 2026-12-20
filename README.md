@@ -43,7 +43,7 @@ Nową wersję instaluj zawsze w tej kolejności:
 2. Zastąp katalog `ext/minos/moderation/` zawartością nowej paczki (usuń stary katalog i
    rozpakuj nową paczkę na jego miejsce).
 3. **Włącz** rozszerzenie: phpBB uruchamia wtedy migracje nowej wersji (nowe ustawienia i
-   kolumny tabeli rozszerzenia). Ustawienia, klucz i sekret zostają.
+   kolumny tabeli rozszerzenia). Ustawienia, klucz i sekret zostają. Zgoda na przekazywanie tekstu po aktualizacji jest wyłączona; włącza ją wyłącznie administrator.
 
 Nie podmieniaj plików włączonego rozszerzenia: phpBB nie uruchomi wtedy migracji, a kod nowej
 wersji odwoła się do kolumn, których nie ma w bazie (np. przy doręczeniu werdyktu na webhook),
@@ -64,6 +64,7 @@ dzieje się z nimi po ponownym włączeniu — patrz „Wyłączenie”.
 | Czas oczekiwania na werdykt | 20 minut | Od 20 do 1440 minut, liczone od chwili, gdy brama przyjęła post (odpowiedź `202`); dla postu, którego brama jeszcze nie przyjęła (np. była przeciążona) — od jego wstrzymania. Brama próbuje doręczyć werdykt do chwili krótko przed upływem 15 minut od przyjęcia postu (przy domyślnych ustawieniach bramy około 12 minut); po tym czasie (z zapasem) post obsługuje tryb awarii. |
 | Werdykt „ocenzurowane” | publikuj z maskowaniem | Publikacja tekstu z zamaskowanymi fragmentami albo pozostawienie w kolejce. |
 | Werdykt „zablokowane” | zostaw w kolejce | Pozostawienie w kolejce albo miękkie usunięcie (moderator może post przywrócić). Post z sygnałem `wsparcie` nigdy nie jest usuwany ani cofany automatycznie: nowy zostaje w kolejce, opublikowany zostaje opublikowany i trafia do zgłoszeń moderatorów (patrz „Wsparcie”). |
+| Przekazuj tekst do recenzji | **wyłączone** | Zgoda na wysyłanie tekstu postu razem ze zgłoszeniem błędnego werdyktu — patrz „Zgłaszanie błędnych werdyktów”. Włącza ją wyłącznie człowiek: instalacja ani aktualizacja nigdy jej nie włączają. Wyłączenie cofa zgodę (wycofanie w bramie). |
 | Fora | wszystkie | Fora, w których nowe posty są oceniane. |
 | Grupy użytkowników | wszystkie | Oceniane są posty członków zaznaczonych grup (wystarczy jedna z nich); posty pozostałych użytkowników publikują się jak dawniej i nic o nich nie trafia do bramy. Liczy się tylko przyjęte członkostwo (nie prośba o dołączenie); gość należy do grupy gości. Jeśli żadna z zaznaczonych grup już nie istnieje, oceniane są posty wszystkich. Wybieraj grupy, z których użytkownik nie wystąpi sam (specjalne grupy phpBB, zamknięte, ukryte): z grupy otwartej członek może wystąpić w swoim panelu i od tej chwili pisać bez oceny — lista w ustawieniach oznacza takie grupy. |
 
@@ -250,6 +251,9 @@ login. Jedyne imiona i nazwy, które opuszczają forum, to te, które autor sam 
 postu — przede wszystkim autorzy cytatów (`[quote="Kasia"]` trafia do bramy jako „Kasia
 napisał(a):”) — bo brama ocenia je jako część tekstu, tak jak każde inne słowo postu.
 
+Zgłoszenia błędnych werdyktów i wycofania zgody — patrz „Zgłaszanie błędnych werdyktów” — niosą etykiety i liczby;
+tekst postu tylko za zgodą.
+
 Klucz API jest wysyłany tylko w nagłówku `X-Gateway-Key`, tylko przez `https://` i nigdy za
 przekierowaniem.
 
@@ -330,15 +334,79 @@ postu.
   samego werdyktu nie tworzy drugiego zgłoszenia. Postu odrzuconego przez moderatora (phpBB
   go wtedy usuwa) nie da się zgłosić: dziennik błędów dostaje wpis z jego numerem.
 
+## Zgłaszanie błędnych werdyktów
+
+Gdy **moderator** postanowi inaczej niż brama, rozszerzenie zgłasza to bramie jako błędny
+werdykt (brama liczy takie zgłoszenia, żeby mierzyć, jak często się myli):
+
+- moderator przywraca albo zatwierdza z kolejki post, który brama zablokowała
+  (`zablokowane` → `bezpieczne`);
+- moderator ukrywa (usuwa miękko) albo odrzuca w kolejce post, który brama przepuściła
+  (`bezpieczne` albo `ocenzurowane` → `zablokowane`).
+
+Nie jest zgłaszane: nic dla postu bez werdyktu (`nieocenione`, brak werdyktu w czasie
+oczekiwania, post niewysłany), żadna decyzja samego rozszerzenia (tryb awarii, spóźniony
+werdykt), nic, co zrobił ktoś, kto nie jest moderatorem forum, w tym autor usuwający własny post,
+nic, gdy moderator potwierdza werdykt bramy, i nic dla posta dłuższego niż 3000 znaków, gdy
+brama oceniła tylko jego początek i go nie zablokowała. Rozszerzenie nie odróżnia powodu
+miękkiego usunięcia przez moderatora: każde jest decyzją „ukryć”. Każda decyzja moderatora to
+jedno zgłoszenie (decyzja odwrócona i podjęta ponownie — kolejne). Zgłoszenie powstaje tylko,
+dopóki rozszerzenie przechowuje werdykt (30 dni od rozstrzygnięcia postu, patrz „Zadanie cron”),
+i tylko przy włączonym ocenianiu.
+
+**Co opuszcza forum.** Bez zgody: identyfikator postu (`phpbb:<numer>`), etykieta bramy
+(werdykt i pierwsza w kolejności alfabetycznej kategoria), etykieta po decyzji moderatora, profil
+oceny i `wersja` werdyktu — same etykiety i liczby, bez treści, bez danych konta autora i
+moderatora. **Ze zgodą** („Przekazuj tekst do recenzji”: domyślnie wyłączona) do zgłoszenia
+dołącza się także tekst postu dokładnie w takiej postaci, w jakiej oceniła go brama (pierwsze
+3000 znaków, razem z tytułem tematu i ankietą); brama przekazuje go do ręcznej recenzji przez
+człowieka i niczego z niego nie zachowuje. Zgoda jest sprawdzana w chwili **wysłania**
+zgłoszenia, nie jego utworzenia, a tekst, który zmienił się od oceny, nie jest wysyłany.
+**Co zostaje u recenzenta:** tekst przekazany do recenzji zostaje tam do końca jej okresu
+przechowywania, chyba że zgoda zostanie wycofana, zanim klucz zostanie unieważniony (poniżej).
+
+**Dane w forum.** Zgłoszenia czekające na wysłanie są w tabeli rozszerzenia
+`minos_reports` (z tekstem, jeśli jest zgoda), wycofania — w `minos_withdrawals`. Zgłoszenie jest
+usuwane 30 dni po utworzeniu, także niewysłane i z tekstem (także przy wyłączonym
+ocenianiu); po przyjęciu zgłoszenia przez bramę jego tekst jest usuwany od razu.
+
+**Odpowiedzi bramy.** `200` kończy sprawę: zgłoszenie zostało policzone. Jeśli recenzja odrzuciła
+przekazany tekst (`odrzucone`), strona ustawień mówi, że tekst został utracony (zgłoszenie jest
+policzone, tekst nie jest wysyłany ponownie); `wylaczone` i `bez_tresci` nie są błędem. Odpowiedzi
+`429`, `502`, `503`, każda inna `5xx`, `408` i brak połączenia zostawiają to samo zgłoszenie w
+kolejce: jest wysyłane ponownie po czasie z `ponow_za_s`, a bez niego po minucie, 2, 4… minutach
+do godziny. Każda inna odpowiedź `4xx` jest błędem konfiguracji (kod trafia do dziennika błędów i
+na stronę ustawień), a zgłoszenie nie jest wysyłane ponownie. Przy wyłączonym ocenianiu zgłoszenia
+czekają i nie są wysyłane.
+
+**Cofnięcie zgody.** Przełączenie „Przekazuj tekst do recenzji” na „Nie” wysyła do bramy
+wycofanie wszystkich zgłoszeń (`wszystkie: true`) i usuwa teksty czekających zgłoszeń. Wycofanie
+jest ponawiane, aż brama je potwierdzi (`200`) — także po restarcie, także przy wyłączonym
+ocenianiu i mimo błędu innego wiersza; strona ustawień pokazuje, ile czeka. Błąd `4xx` inny niż `429`
+(np. odrzucony klucz) nie ustępuje od ponawiania: trafia na stronę ustawień i do dziennika błędów,
+a wycofanie zostaje w kolejce (próba co godzinę), więc trzeba poprawić klucz albo cofnąć zgodę u
+recenzenta ręcznie (u operatora bramy). Wycofanie czeka na zgłoszenie z tekstem, które jest
+właśnie wysyłane, i jest ponawiane po nim, jeśli było już po wycofaniu.
+
+**Przed unieważnieniem klucza albo usunięciem rozszerzenia wycofaj zgodę** i poczekaj, aż
+strona ustawień przestanie pokazywać oczekujące wycofania: unieważniony klucz niczego nie
+wycofa, a teksty, które brama przekazała do recenzji, zostają tam do końca jej okresu
+przechowywania. Wyłączenie i **Usuń dane** w menedżerze rozszerzeń próbują wysłać wycofanie
+wszystkiego jeden raz (z krótkim limitem czasu) i nie czekają na sieć; jeśli brama go nie
+potwierdzi, wycofanie przepada razem z tabelą (po „Usuń dane” nikt nie ponowi go z forum), a
+teksty zostają u recenzenta aż do końca jego okresu przechowywania — wtedy trzeba je wycofać u
+operatora bramy.
+
 ## Zadanie cron
 
 Co 5 minut rozszerzenie stosuje tryb awarii do postów, na które werdykt nie nadszedł w
 czasie, wysyła posty, które na to czekają (paczkami do 20; po pierwszej odpowiedzi bramy
 „poczekaj” — `429`, `503`, brak połączenia — nie wysyła kolejnych paczek), i usuwa własne
 wpisy 30 dni po rozstrzygnięciu — także wtedy, gdy ocenianie jest wyłączone w ustawieniach:
-z wpisem znika wszystko, co rozszerzenie przechowuje o poście: werdykt bramy z kategoriami
+z wpisem znika wszystko, co rozszerzenie przechowuje o poście: werdykt bramy z wersją, kategoriami
 i sygnałem `wsparcie`, zamaskowany tekst od bramy, oryginał zamaskowanego postu, skróty
-(MD5) wysłanego i opublikowanego tekstu, kod błędu oraz stan i czasy oceny. Wpisy w dzienniku
+(MD5) wysłanego i opublikowanego tekstu, kod błędu oraz stan i czasy oceny. Zgłoszenia błędnych werdyktów (też te z tekstem, który czekał na wysłanie) są usuwane 30 dni po utworzeniu, a
+potwierdzone wycofania — 30 dni po potwierdzeniu; niepotwierdzone wycofanie nie jest usuwane. Wpisy w dzienniku
 moderatorów phpBB (temat postu, decyzja rozszerzenia, sygnał `wsparcie`) i zgłoszenia
 rozszerzenia w panelu moderatora (z kopią postu, którą phpBB zachowuje przy każdym
 zgłoszeniu) zostają: to rejestry forum, przechowywane według zasad forum. Na forach o małym
@@ -350,7 +418,8 @@ wywoływany odsłonami stron może się opóźniać.
 Wyłączone ocenianie oznacza, że rozszerzenie nic nie robi: nowe posty publikują się jak
 dawniej, nic nie jest wysyłane do bramy, webhook odpowiada `404` (brama ponawia doręczenie
 do końca swojego czasu), a zadanie cron tylko usuwa wpisy rozstrzygnięte ponad 30 dni temu
-(patrz „Zadanie cron”) — bez ponowień i bez trybu awarii. Posty,
+(patrz „Zadanie cron”) — bez ponowień i bez trybu awarii. Wyjątek: wycofanie zgody (patrz „Zgłaszanie błędnych werdyktów”) jest wysyłane i ponawiane
+również przy wyłączonym ocenianiu. Posty,
 które czekały na werdykt, zostają w kolejce do zatwierdzenia i rozpatruje je moderator. Po
 ponownym włączeniu oceniania w ustawieniach posty, które wciąż czekały na werdykt, są
 wysyłane do oceny od nowa, z nowym czasem oczekiwania (nie trafiają od razu do trybu awarii).
@@ -385,8 +454,9 @@ po ponownym włączeniu oceniania czekające posty są wysyłane do bramy od now
 ## Usunięcie rozszerzenia
 
 Wyłączenie rozszerzenia w menedżerze rozszerzeń (**Wyłącz**) zostawia jego dane: patrz
-„Wyłączenie”. **Usuń dane** w menedżerze rozszerzeń cofa migracje rozszerzenia: usuwa jego
-tabelę (`minos_pending` — z zapisanymi werdyktami i oryginałami zamaskowanych postów), jego
+„Wyłączenie”. Przed wyłączeniem i usunięciem rozszerzenie próbuje wycofać zgodę (`wszystkie: true`)
+jeden raz; patrz „Zgłaszanie błędnych werdyktów”, co zostaje, gdy brama go nie potwierdzi. **Usuń dane** w menedżerze rozszerzeń cofa migracje rozszerzenia: usuwa jego
+tabele (`minos_pending` — z zapisanymi werdyktami i oryginałami zamaskowanych postów, `minos_reports` i `minos_withdrawals` — z kolejkami zgłoszeń i wycofań), jego
 ustawienia (także klucz i sekret webhooka) i stronę w panelu administracji. Posty, które
 czekały w kolejce, zostają w kolejce phpBB dla moderatorów; posty opublikowane z maskowaniem
 zostają zamaskowane, a ich oryginałów nie da się już odzyskać z rozszerzenia. Wpisy w
