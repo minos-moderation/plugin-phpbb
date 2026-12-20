@@ -138,16 +138,16 @@ class report_store
 	 * @param int  $id        The report.
 	 * @param int  $now       Unix seconds.
 	 * @param bool $with_text Whether `tekst` is in the request.
-	 * @param string $key_fp  The fingerprint of the key it goes under: kept when the request
-	 *     carries the text (only that key can withdraw it), and never wiped by a later one that
-	 *     does not.
+	 * @param string $key_fp  The fingerprint of the key it goes under: kept, with the moment
+	 *     (`text_at`), when the request carries the text (only that key can withdraw it), and
+	 *     never wiped by a later one that does not.
 	 * @return void
 	 */
 	public function mark_sending($id, $now, $with_text, $key_fp = '')
 	{
 		$this->db->sql_query('UPDATE ' . $this->reports . " SET status = '" . self::SENDING . "', started_at = " . (int) $now . ',
 			text_sent = ' . ($with_text ? 1 : 0) . ', attempts = attempts + 1'
-			. (($with_text && self::fingerprint($key_fp) !== '') ? ", key_fp = '" . self::fingerprint($key_fp) . "'" : '')
+			. (($with_text && self::fingerprint($key_fp) !== '') ? ", key_fp = '" . self::fingerprint($key_fp) . "', text_at = " . (int) $now : '')
 			. ' WHERE report_id = ' . (int) $id);
 	}
 
@@ -273,12 +273,22 @@ class report_store
 		{
 			return false;
 		}
+		// A key the gateway no longer accepts (`401`, `403`) cannot confirm its own withdrawal
+		// ever: the lock would hold the administrator out for the 30 days of the retention. The
+		// withdrawal stays open and visible; the README sends the administrator to the gateway's
+		// operator for it.
+		if ($this->count($this->withdrawals, "scope = '" . self::ALL . "' AND status = '" . self::QUEUED . "' AND key_fp = '" . $fp . "'
+			AND http_status IN (401, 403)") > 0)
+		{
+			return false;
+		}
 		$result = $this->db->sql_query('SELECT MAX(created_at) AS since FROM ' . $this->withdrawals . "
 			WHERE scope = '" . self::ALL . "' AND status = '" . self::DONE . "' AND key_fp = '" . $fp . "'");
 		$row = $this->db->sql_fetchrow($result);
 		$this->db->sql_freeresult($result);
 		$since = $row ? (int) $row['since'] : 0;
-		return $this->count($this->reports, "key_fp = '" . $fp . "' AND started_at > " . $since) > 0;
+		// The moment the TEXT left, not the last try of a report that went on without it.
+		return $this->count($this->reports, "key_fp = '" . $fp . "' AND text_at > " . $since) > 0;
 	}
 
 	/**
@@ -295,13 +305,16 @@ class report_store
 	/**
 	 * Withdrawals to send now.
 	 *
-	 * @param int $now   Unix seconds.
-	 * @param int $limit At most this many.
+	 * @param int    $now    Unix seconds.
+	 * @param int    $limit  At most this many.
+	 * @param string $key_fp The current key's fingerprint: only withdrawals for it (or for any
+	 *     key) are due - one for another key never takes a place in the batch.
 	 * @return array<int,array<string,mixed>> Keyed by withdrawal id.
 	 */
-	public function due_withdrawals($now, $limit)
+	public function due_withdrawals($now, $limit, $key_fp = '')
 	{
-		return $this->select($this->withdrawals, "status = '" . self::QUEUED . "' AND retry_at <= " . (int) $now, 'withdrawal_id', 'withdrawal_id', $limit);
+		return $this->select($this->withdrawals, "status = '" . self::QUEUED . "' AND retry_at <= " . (int) $now
+			. " AND key_fp IN ('', '" . self::fingerprint($key_fp) . "')", 'withdrawal_id', 'withdrawal_id', $limit);
 	}
 
 	/**
@@ -320,11 +333,12 @@ class report_store
 	 * @param int    $id         The withdrawal.
 	 * @param int    $retry_at   Unix seconds.
 	 * @param string $error_code Why (a label, never content).
+	 * @param int    $http_status The answer's status, 0 for none.
 	 * @return void
 	 */
-	public function mark_withdrawal_retry($id, $retry_at, $error_code)
+	public function mark_withdrawal_retry($id, $retry_at, $error_code, $http_status = 0)
 	{
-		$this->db->sql_query('UPDATE ' . $this->withdrawals . ' SET attempts = attempts + 1, retry_at = ' . (int) $retry_at . ",
+		$this->db->sql_query('UPDATE ' . $this->withdrawals . ' SET attempts = attempts + 1, http_status = ' . (int) $http_status . ', retry_at = ' . (int) $retry_at . ",
 			error_code = '" . $this->db->sql_escape(self::code($error_code)) . "' WHERE withdrawal_id = " . (int) $id);
 	}
 
@@ -385,15 +399,27 @@ class report_store
 	 * text included, sent or not - and the withdrawals that were confirmed before it. A
 	 * withdrawal that is not confirmed yet is never forgotten.
 	 *
-	 * @param int $cutoff Unix seconds.
+	 * A withdrawal that waits for ANOTHER key than the current one, and is older than the
+	 * cutoff, goes too: the key was changed (the lock let it through, or the old key was
+	 * refused for good) and the retention of what it would take back is over.
+	 *
+	 * @param int    $cutoff  Unix seconds.
+	 * @param string $key_fp  The current key's fingerprint ('' to keep every open withdrawal).
 	 * @return int Rows deleted.
 	 */
-	public function prune($cutoff)
+	public function prune($cutoff, $key_fp = '')
 	{
 		$this->db->sql_query('DELETE FROM ' . $this->reports . ' WHERE created_at < ' . (int) $cutoff);
 		$deleted = (int) $this->db->sql_affectedrows();
 		$this->db->sql_query('DELETE FROM ' . $this->withdrawals . " WHERE status = '" . self::DONE . "' AND handled_at < " . (int) $cutoff);
-		return $deleted + (int) $this->db->sql_affectedrows();
+		$deleted += (int) $this->db->sql_affectedrows();
+		if (self::fingerprint($key_fp) !== '')
+		{
+			$this->db->sql_query('DELETE FROM ' . $this->withdrawals . " WHERE status = '" . self::QUEUED . "' AND key_fp <> ''
+				AND key_fp <> '" . self::fingerprint($key_fp) . "' AND created_at < " . (int) $cutoff);
+			$deleted += (int) $this->db->sql_affectedrows();
+		}
+		return $deleted;
 	}
 
 	/**

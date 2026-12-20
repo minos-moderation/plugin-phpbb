@@ -342,9 +342,10 @@ werdykt (brama liczy takie zgłoszenia, żeby mierzyć, jak często się myli):
 - moderator przywraca albo zatwierdza z kolejki post, który brama zablokowała
   (`zablokowane` → `bezpieczne`);
 - moderator ukrywa (usuwa miękko) albo odrzuca w kolejce post, który brama przepuściła
-  (`bezpieczne` albo `ocenzurowane` → `zablokowane`). Usunięcie miękkie **całego tematu** nie jest
-  zgłaszane: to jedna decyzja o temacie, a nie jeden błędny werdykt na każdy post (ukrycie
-  pojedynczego postu jest zgłaszane).
+  (`bezpieczne` albo `ocenzurowane` → `zablokowane`). Usunięcie miękkie **całego tematu** wielu postów
+  nie jest zgłaszane: to jedna decyzja o temacie, a nie jeden błędny werdykt na każdy post.
+  Ukrycie pojedynczego postu jest zgłaszane, także wtedy, gdy phpBB robi to przez ukrycie
+  tematu z jednym postem.
 
 Nie jest zgłaszane: nic dla postu bez werdyktu (`nieocenione`, brak werdyktu w czasie
 oczekiwania, post niewysłany), żadna decyzja samego rozszerzenia (tryb awarii, spóźniony
@@ -396,7 +397,12 @@ przechowuje jego odcisk SHA-256, nigdy sam klucz). Dopóki pod obecnym kluczem w
 wycofanie wszystkiego pod tym kluczem nie zostało potwierdzone, strona ustawień **odmawia zmiany
 klucza**: wyłącz zgodę, poczekaj na potwierdzenie bramy, dopiero potem zmień klucz. Gdyby klucz
 został zmieniony poza stroną ustawień, wycofanie czeka na swój klucz, a strona ustawień mówi o
-tym — przywróć poprzedni klucz, a zostanie wysłane. Zgodę wyłącza się dopiero po zakolejkowaniu
+tym — przywróć poprzedni klucz, a zostanie wysłane. Jeśli brama odrzuciła klucz na stałe
+(`401`, `403`: klucz unieważniony), jego wycofanie nigdy nie zostanie potwierdzone, więc zmiana
+klucza **nie jest wtedy blokowana**; wycofanie zostaje widoczne na stronie ustawień, a teksty
+przekazane pod tym kluczem trzeba wycofać u operatora bramy. Wycofanie czekające na inny klucz niż
+obecny jest usuwane z forum po 30 dniach. Blokada dotyczy tylko tekstu, który faktycznie wyszedł
+pod kluczem — zgłoszenie wysłane ponownie już bez tekstu jej nie podtrzymuje. Zgodę wyłącza się dopiero po zakolejkowaniu
 jej wycofania: gdy zapis się nie powiedzie, zgoda zostaje włączona, a ponowny zapis ponawia próbę.
 
 **Przed unieważnieniem klucza albo usunięciem rozszerzenia wycofaj zgodę** i poczekaj, aż

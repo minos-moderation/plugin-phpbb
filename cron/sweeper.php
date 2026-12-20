@@ -144,7 +144,7 @@ class sweeper extends \phpbb\cron\task\base
 		// Each in a block of its own (F6): a failing prune never holds back a withdrawal.
 		try
 		{
-			$done['pruned'] += $this->reports->prune($now - self::RETENTION_S);
+			$done['pruned'] += $this->reports->prune($now - self::RETENTION_S, $this->settings->key_fingerprint());
 		}
 		catch (\Throwable $e)
 		{

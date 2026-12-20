@@ -91,6 +91,95 @@ final class ReviewFixesTest extends ReportCase
 		self::assertSame(self::KEY_B, $this->board->settings->api_key());
 	}
 
+	public function testAKeyTheGatewayRefusedForGoodDoesNotLockTheAdministratorOut(): void
+	{
+		$this->consent(true);
+		$id = $this->judged('zablokowane');
+		$this->asModerator();
+		$this->restore($id);
+		$this->cron();
+		$this->save(array('minos_consent' => '0'));
+		// The key was revoked: its withdrawal can never be confirmed.
+		$this->gateway->refuse(401, 'klucz_nieznany');
+		$this->cron(time() + 5);
+		self::assertCount(1, $this->board->report_queue->open_withdrawals());
+
+		$this->save(array('minos_api_key' => self::KEY_B, 'minos_consent' => '0'));
+
+		self::assertSame(self::KEY_B, $this->board->settings->api_key(), 'the change goes through');
+		self::assertCount(1, $this->board->report_queue->open_withdrawals(), 'the old key withdrawal stays visible');
+		self::assertTrue($this->display()->vars['S_MINOS_WITHDRAWAL_OTHER_KEY']);
+	}
+
+	public function testAServerErrorDoesNotLiftTheLockOnAKeyThatIsStillGood(): void
+	{
+		$this->consent(true);
+		$id = $this->judged('zablokowane');
+		$this->asModerator();
+		$this->restore($id);
+		$this->cron();
+		$this->save(array('minos_consent' => '0'));
+		$this->gateway->refuse(503, 'magazyn_niedostepny', 30);
+		$this->cron(time() + 5);
+
+		$this->save(array('minos_api_key' => self::KEY_B, 'minos_consent' => '0'));
+
+		self::assertSame(Board::KEY, $this->board->settings->api_key());
+	}
+
+	public function testAReportResentWithoutItsTextDoesNotKeepTheKeyLocked(): void
+	{
+		$this->consent(true);
+		$id = $this->judged('zablokowane');
+		$this->asModerator();
+		$this->restore($id);
+		$now = time();
+		// The text went out under key A and the gateway answered 503.
+		$this->gateway->refuse(503, 'magazyn_niedostepny', 30);
+		$this->cron($now);
+		self::assertArrayHasKey('tekst', $this->sentReports()[0]['body']);
+		// Consent off, the gateway confirms the withdrawal; the report goes on without its text.
+		$this->save(array('minos_consent' => '0'));
+		$this->cron($now + 100);
+		self::assertSame(array(), $this->board->report_queue->open_withdrawals());
+		self::assertCount(2, $this->sentReports());
+		self::assertArrayNotHasKey('tekst', $this->sentReports()[1]['body']);
+
+		$this->save(array('minos_api_key' => self::KEY_B, 'minos_consent' => '0'));
+
+		self::assertSame(self::KEY_B, $this->board->settings->api_key());
+	}
+
+	public function testAWithdrawalForAnotherKeyNeverFillsTheBatchOfTheCurrentOne(): void
+	{
+		$old = hash('sha256', Board::KEY);
+		for ($i = 1; $i <= report_sender::BATCH; $i++)
+		{
+			$this->board->report_queue->queue_withdrawal(report_store::ONE, 'phpbb:' . $i, time(), $old);
+		}
+		$this->board->configure(array(), array(settings::API_KEY => self::KEY_B));
+		$this->board->report_queue->queue_withdrawal(report_store::ONE, 'phpbb:999', time(), $this->board->settings->key_fingerprint());
+
+		$this->cron(time() + 5);
+
+		self::assertCount(1, $this->sentWithdrawals());
+		self::assertSame(array('id' => 'phpbb:999'), $this->sentWithdrawals()[0]['body']);
+		self::assertSame(self::KEY_B, $this->sentWithdrawals()[0]['request']['headers']['X-Gateway-Key']);
+	}
+
+	public function testAWithdrawalForAnotherKeyIsForgottenAfterThirtyDays(): void
+	{
+		$now = time();
+		$old = hash('sha256', Board::KEY);
+		$this->board->report_queue->queue_withdrawal(report_store::ALL, '', $now - 31 * 86400, $old);
+		$this->board->report_queue->queue_withdrawal(report_store::ALL, '', $now - 86400, $old);
+		$this->board->configure(array(), array(settings::API_KEY => self::KEY_B));
+
+		$this->cron($now);
+
+		self::assertCount(1, $this->board->report_queue->open_withdrawals(), 'only the one past the retention goes');
+	}
+
 	public function testAKeyWithNoTextRelayedUnderItIsReplacedFreely(): void
 	{
 		$this->consent(false);
@@ -131,6 +220,19 @@ final class ReviewFixesTest extends ReportCase
 		self::assertCount(1, $this->reports($first));
 	}
 
+	public function testASinglePostTopicHiddenByAModeratorIsAReport(): void
+	{
+		$id = $this->judged('bezpieczne');
+		$post = $this->board->post($id);
+		$this->asModerator();
+
+		// phpBB hides the only post of a topic through `set_topic_visibility()`: no post ids.
+		$this->board->visibility->set_post_visibility(ITEM_DELETED, false, (int) $post['topic_id'], (int) $post['forum_id'], self::MODERATOR, time(), 'spam', true, true);
+
+		self::assertCount(1, $this->reports($id));
+		self::assertSame('zablokowane', $this->reports($id)[0]['to_label']);
+	}
+
 	public function testTheConsentStaysOnWhenItsWithdrawalCannotBeQueued(): void
 	{
 		$this->consent(true);
@@ -159,7 +261,7 @@ final class ReviewFixesTest extends ReportCase
 	{
 		$this->board->reporter->withdraw_all(time());
 		$store = new class($this->board->db, Board::PREFIX . 'minos_reports', Board::PREFIX . 'minos_withdrawals') extends report_store {
-			public function prune($cutoff)
+			public function prune($cutoff, $key_fp = "")
 			{
 				throw new \RuntimeException('prune');
 			}

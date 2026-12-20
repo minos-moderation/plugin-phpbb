@@ -133,14 +133,11 @@ class report_sender
 		}
 		$done = 0;
 		$fingerprint = $this->settings->key_fingerprint();
-		foreach ($this->reports->due_withdrawals($now, self::BATCH) as $withdrawal)
+		// A key withdraws only the reports it sent: under another key the gateway would confirm a
+		// withdrawal that takes nothing back. Such a withdrawal is not due (it stays open, the ACP
+		// says so, and it never fills the batch).
+		foreach ($this->reports->due_withdrawals($now, self::BATCH, $fingerprint) as $withdrawal)
 		{
-			if ((string) $withdrawal['key_fp'] !== '' && !hash_equals((string) $withdrawal['key_fp'], $fingerprint))
-			{
-				// A key withdraws only the reports it sent: under another key the gateway would
-				// confirm a withdrawal that takes nothing back. It stays open, and the ACP says so.
-				continue;
-			}
 			try
 			{
 				$result = $this->send_withdrawal($withdrawal, $now);
@@ -260,7 +257,7 @@ class report_sender
 		{
 			$this->forum->log_refusal((int) $status, $code);
 		}
-		$this->reports->mark_withdrawal_retry($id, $now + submitter::MAX_BACKOFF_S, $code);
+		$this->reports->mark_withdrawal_retry($id, $now + submitter::MAX_BACKOFF_S, $code, (int) $status);
 		return -1;
 	}
 
