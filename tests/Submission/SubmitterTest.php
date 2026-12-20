@@ -248,6 +248,78 @@ final class SubmitterTest extends TestCase
 		self::assertSame(array(), $this->board->log->entries, 'a busy gateway is not a configuration error');
 	}
 
+	/**
+	 * @return array<string,array{0:string,1:int}>
+	 */
+	public function keyStoreRefusals(): array
+	{
+		return array(
+			'the key is being restored'      => array('klucz_odtwarzany', 300),
+			'the key store is not reconciled' => array('magazyn_kluczy_nieuzgodniony', 300),
+			'the key store is unavailable'   => array('magazyn_niedostepny', 30),
+		);
+	}
+
+	/**
+	 * Shared rule F11: the key store's `503`s are transient. The post stays waiting, the key
+	 * stays as configured and is sent again after `ponow_za_s`, and nothing says the key is
+	 * invalid (only a `401` is a configuration error, F5b).
+	 *
+	 * @dataProvider keyStoreRefusals
+	 */
+	public function testAKeyStoreRefusalIsTransientAndTheSameKeyIsTriedAgain(string $code, int $wait): void
+	{
+		$this->gateway->refuse(503, $code, $wait);
+		$now = time();
+
+		$id = $this->board->posting('Wpis w czasie przerwy magazynu kluczy.')['post_id'];
+
+		$row = $this->board->row($id);
+		self::assertSame(pending_store::QUEUED, $row['status'], 'the post stays pending');
+		self::assertSame($code, $row['error_code']);
+		self::assertEqualsWithDelta($now + $wait, (int) $row['retry_at'], 2, 'after ponow_za_s');
+		self::assertSame(ITEM_UNAPPROVED, (int) $this->board->post($id)['post_visibility'], 'never published unassessed');
+		self::assertSame(array(), $this->board->log->entries, 'a transient refusal is not a configuration error');
+		self::assertNull($this->board->settings->last_error(), 'no "configuration error" for the ACP');
+		$pause = $this->board->settings->pause($now);
+		self::assertSame(array(settings::PAUSE_UNAVAILABLE, $code), array($pause['kind'], $pause['code']), 'the pause keeps the code');
+		self::assertEqualsWithDelta($now + $wait, $pause['until'], 2);
+		self::assertTrue($this->board->settings->is_ready(), 'the key stays configured');
+		self::assertSame(Board::KEY, $this->board->settings->api_key());
+
+		// Nothing is sent before the wait ends; after it, the same key goes again and is accepted.
+		$this->board->submitter->submit($this->board->store->due($now + $wait - 1, 10), $now + $wait - 1);
+		self::assertCount(1, $this->gateway->requests, 'nothing during the wait');
+		$later = $now + $wait + 1;
+		$this->board->submitter->submit($this->board->store->due($later, 10), $later);
+
+		self::assertCount(2, $this->gateway->requests);
+		self::assertSame(Board::KEY, $this->gateway->requests[1]['headers']['X-Gateway-Key'], 'the SAME key');
+		self::assertSame(pending_store::PENDING, $this->board->row($id)['status']);
+		self::assertNull($this->board->settings->pause($later), 'the next 202 forgets the pause');
+	}
+
+	/**
+	 * F5c applies as for any `503`: a wait that ends after the post's time-out is the failure
+	 * mode at once, with the key store's code, and the key is still not touched.
+	 *
+	 * @dataProvider keyStoreRefusals
+	 */
+	public function testAKeyStoreRefusalEndingAfterTheTimeoutAppliesTheFailureModeAtOnce(string $code, int $wait): void
+	{
+		$this->board->configure(array(settings::TIMEOUT_MIN => 20));
+		$this->gateway->refuse(503, $code, 20 * 60 + $wait);
+
+		$id = $this->board->posting('Wpis, na który werdykt nie zdąży.')['post_id'];
+
+		$row = $this->board->row($id);
+		self::assertSame(pending_store::HELD, $row['status'], 'fail-closed: waits for a moderator');
+		self::assertSame(pending_store::VERDICT_TIMEOUT, $row['verdict']);
+		self::assertSame($code, $row['error_code']);
+		self::assertSame(Board::KEY, $this->board->settings->api_key());
+		self::assertNull($this->board->settings->last_error());
+	}
+
 	public function testWithoutPonowZaSTheBackoffDoublesFromAMinute(): void
 	{
 		$this->gateway->refuse(503, 'kolejka_niedostepna');
