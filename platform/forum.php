@@ -1129,6 +1129,19 @@ class forum
 	}
 
 	/**
+	 * Writes into the error log that withdrawals of consent that could never do anything were
+	 * forgotten: how many and of which scope only, never a key, a fingerprint or an id.
+	 *
+	 * @param int    $count How many.
+	 * @param string $scope `all` or `id`.
+	 * @return void
+	 */
+	public function log_withdrawals_dropped($count, $scope)
+	{
+		$this->log->add('critical', ANONYMOUS, '', 'LOG_MINOS_WITHDRAWALS_DROPPED', false, array((int) $count, ($scope === 'id') ? 'id' : 'wszystkie'));
+	}
+
+	/**
 	 * Writes into the error log that one post could not be handled: the step and the post id
 	 * only, never an exception's message (it may carry SQL with the post's text).
 	 *

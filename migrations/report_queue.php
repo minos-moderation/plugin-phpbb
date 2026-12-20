@@ -91,6 +91,8 @@ class report_queue extends \phpbb\db\migration\migration
 						'status'        => array('VCHAR:12', ''),
 						'error_code'    => array('VCHAR:40', ''),
 						'http_status'   => array('USINT', 0),
+						'refused_at'    => array('TIMESTAMP', 0),
+						'had_text'      => array('BOOL', 1),
 						'attempts'      => array('USINT', 0),
 						'created_at'    => array('TIMESTAMP', 0),
 						'retry_at'      => array('TIMESTAMP', 0),

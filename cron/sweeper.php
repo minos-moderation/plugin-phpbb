@@ -144,11 +144,27 @@ class sweeper extends \phpbb\cron\task\base
 		// Each in a block of its own (F6): a failing prune never holds back a withdrawal.
 		try
 		{
-			$done['pruned'] += $this->reports->prune($now - self::RETENTION_S, $this->settings->key_fingerprint());
+			$done['pruned'] += $this->reports->prune($now - self::RETENTION_S);
 		}
 		catch (\Throwable $e)
 		{
 			$this->forum->log_failure('prune', 0);
+		}
+		try
+		{
+			// The open withdrawals that can never do anything: counted in the error log, by
+			// scope only (never a key, a fingerprint or an id).
+			foreach ($this->reports->drop_undeliverable($now - self::RETENTION_S, $this->settings->key_fingerprint()) as $scope => $count)
+			{
+				if ($count > 0)
+				{
+					$this->forum->log_withdrawals_dropped($count, $scope);
+				}
+			}
+		}
+		catch (\Throwable $e)
+		{
+			$this->forum->log_failure('drop', 0);
 		}
 		try
 		{

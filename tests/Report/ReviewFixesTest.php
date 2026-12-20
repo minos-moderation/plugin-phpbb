@@ -100,7 +100,7 @@ final class ReviewFixesTest extends ReportCase
 		$this->cron();
 		$this->save(array('minos_consent' => '0'));
 		// The key was revoked: its withdrawal can never be confirmed.
-		$this->gateway->refuse(401, 'klucz_nieznany');
+		$this->gateway->refuse(401, 'brak_klucza');
 		$this->cron(time() + 5);
 		self::assertCount(1, $this->board->report_queue->open_withdrawals());
 
@@ -108,7 +108,9 @@ final class ReviewFixesTest extends ReportCase
 
 		self::assertSame(self::KEY_B, $this->board->settings->api_key(), 'the change goes through');
 		self::assertCount(1, $this->board->report_queue->open_withdrawals(), 'the old key withdrawal stays visible');
-		self::assertTrue($this->display()->vars['S_MINOS_WITHDRAWAL_OTHER_KEY']);
+		$vars = $this->display()->vars;
+		self::assertTrue($vars['S_MINOS_WITHDRAWAL_KEY_REVOKED'], 'the operator is named, not the previous key');
+		self::assertFalse($vars['S_MINOS_WITHDRAWAL_OTHER_KEY']);
 	}
 
 	public function testAServerErrorDoesNotLiftTheLockOnAKeyThatIsStillGood(): void
@@ -157,6 +159,8 @@ final class ReviewFixesTest extends ReportCase
 		{
 			$this->board->report_queue->queue_withdrawal(report_store::ONE, 'phpbb:' . $i, time(), $old);
 		}
+		// Texts were relayed under key A (the rows would otherwise be forgotten, not starve).
+		$this->board->db->pdo->exec('UPDATE ' . Board::PREFIX . 'minos_withdrawals SET had_text = 1');
 		$this->board->configure(array(), array(settings::API_KEY => self::KEY_B));
 		$this->board->report_queue->queue_withdrawal(report_store::ONE, 'phpbb:999', time(), $this->board->settings->key_fingerprint());
 
@@ -167,17 +171,115 @@ final class ReviewFixesTest extends ReportCase
 		self::assertSame(self::KEY_B, $this->sentWithdrawals()[0]['request']['headers']['X-Gateway-Key']);
 	}
 
-	public function testAWithdrawalForAnotherKeyIsForgottenAfterThirtyDays(): void
+	public function testAWithdrawalForAnotherKeyThatMayStillBeGoodIsNeverForgotten(): void
 	{
 		$now = time();
 		$old = hash('sha256', Board::KEY);
-		$this->board->report_queue->queue_withdrawal(report_store::ALL, '', $now - 31 * 86400, $old);
-		$this->board->report_queue->queue_withdrawal(report_store::ALL, '', $now - 86400, $old);
+		$this->board->report_queue->queue_withdrawal(report_store::ALL, '', $now - 90 * 86400, $old);
+		$this->board->db->pdo->exec('UPDATE ' . Board::PREFIX . 'minos_withdrawals SET had_text = 1');
 		$this->board->configure(array(), array(settings::API_KEY => self::KEY_B));
 
 		$this->cron($now);
 
-		self::assertCount(1, $this->board->report_queue->open_withdrawals(), 'only the one past the retention goes');
+		self::assertCount(1, $this->board->report_queue->open_withdrawals(), 'queued until its key is restored (R6)');
+		self::assertSame(array(), $this->board->log->of('LOG_MINOS_WITHDRAWALS_DROPPED'));
+	}
+
+	public function testAWithdrawalForAnotherKeyThatNeverHadATextIsForgottenAndOnlyCountedInTheLog(): void
+	{
+		$old = hash('sha256', Board::KEY);
+		$this->board->report_queue->queue_withdrawal(report_store::ALL, '', time(), $old);
+		$this->board->configure(array(), array(settings::API_KEY => self::KEY_B));
+
+		$this->cron(time() + 5);
+
+		self::assertSame(array(), $this->board->report_queue->open_withdrawals(), 'it would take nothing back');
+		$logged = $this->board->log->of('LOG_MINOS_WITHDRAWALS_DROPPED');
+		self::assertCount(1, $logged);
+		self::assertSame(array(1, 'wszystkie'), array_values($logged[0]['data']));
+		self::assertStringNotContainsString($old, json_encode($this->board->log->entries));
+	}
+
+	public function testARevokedKeysWithdrawalIsForgottenAfterThirtyDaysNotBefore(): void
+	{
+		$this->consent(true);
+		$id = $this->judged('zablokowane');
+		$this->asModerator();
+		$this->restore($id);
+		$this->cron();
+		$this->save(array('minos_consent' => '0'));
+		$this->gateway->refuse(401, 'brak_klucza');
+		$now = time();
+		$this->cron($now + 5);
+		$this->board->configure(array(), array(settings::API_KEY => self::KEY_B));
+
+		$this->cron($now + 10);
+		self::assertCount(1, $this->board->report_queue->open_withdrawals(), 'visible while the retention lasts');
+
+		$this->cron($now + 31 * 86400);
+		self::assertSame(array(), $this->board->report_queue->open_withdrawals());
+		self::assertCount(1, $this->board->log->of('LOG_MINOS_WITHDRAWALS_DROPPED'));
+	}
+
+	public function testA403DoesNotReleaseTheLock(): void
+	{
+		$this->relayAndRefuse(array('status' => 403, 'body' => json_encode(array('blad' => array('kod' => 'nie_ta_powierzchnia')))));
+
+		$this->save(array('minos_api_key' => self::KEY_B, 'minos_consent' => '0'));
+
+		self::assertSame(Board::KEY, $this->board->settings->api_key());
+	}
+
+	public function testA401ThatIsNotTheGatewaysDoesNotReleaseTheLock(): void
+	{
+		// A proxy or a firewall in the way: HTML, not the gateway's JSON.
+		$this->relayAndRefuse(array('status' => 401, 'body' => '<html><body>Unauthorized</body></html>'));
+		$this->save(array('minos_api_key' => self::KEY_B, 'minos_consent' => '0'));
+		self::assertSame(Board::KEY, $this->board->settings->api_key());
+
+		// A 401 with a code that is not `brak_klucza`.
+		$this->setUp();
+		$this->relayAndRefuse(array('status' => 401, 'body' => json_encode(array('blad' => array('kod' => 'inny_kod')))));
+		$this->save(array('minos_api_key' => self::KEY_B, 'minos_consent' => '0'));
+		self::assertSame(Board::KEY, $this->board->settings->api_key());
+	}
+
+	public function testATextThatLeftUnderTheKeyAfterTheRefusalLocksItAgain(): void
+	{
+		$this->relayAndRefuse(array('status' => 401, 'body' => json_encode(array('blad' => array('kod' => 'brak_klucza')))));
+		$this->save(array('minos_api_key' => self::KEY_B, 'minos_consent' => '0'));
+		self::assertSame(self::KEY_B, $this->board->settings->api_key(), 'released by the refusal');
+		$this->board->configure(array(), array(settings::API_KEY => Board::KEY));
+
+		// A text leaves under the key again (the key works after all).
+		$report = array_values($this->board->report_queue->reports_of('phpbb:' . $this->post))[0];
+		$this->board->report_queue->mark_sending((int) $report['report_id'], time() + 60, true, hash('sha256', Board::KEY));
+		$this->save(array('minos_api_key' => self::KEY_B, 'minos_consent' => '0'));
+
+		self::assertSame(Board::KEY, $this->board->settings->api_key(), 'locked again');
+	}
+
+	/** @var int */
+	private $post = 0;
+
+	/**
+	 * A text relayed under the key, the consent switched off, and the gateway's answer to the
+	 * withdrawal scripted.
+	 *
+	 * @param array<string,mixed> $answer The answer.
+	 * @return void
+	 */
+	private function relayAndRefuse(array $answer): void
+	{
+		$this->consent(true);
+		$this->post = $this->judged('zablokowane');
+		$this->asModerator();
+		$this->restore($this->post);
+		$this->cron();
+		$this->save(array('minos_consent' => '0'));
+		$this->gateway->script[] = $answer;
+		$this->cron(time() + 5);
+		self::assertCount(1, $this->board->report_queue->open_withdrawals());
 	}
 
 	public function testAKeyWithNoTextRelayedUnderItIsReplacedFreely(): void

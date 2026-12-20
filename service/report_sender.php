@@ -257,7 +257,7 @@ class report_sender
 		{
 			$this->forum->log_refusal((int) $status, $code);
 		}
-		$this->reports->mark_withdrawal_retry($id, $now + submitter::MAX_BACKOFF_S, $code, (int) $status);
+		$this->reports->mark_withdrawal_retry($id, $now + submitter::MAX_BACKOFF_S, $code, (int) $status, $now);
 		return -1;
 	}
 

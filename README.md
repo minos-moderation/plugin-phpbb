@@ -397,11 +397,14 @@ przechowuje jego odcisk SHA-256, nigdy sam klucz). Dopóki pod obecnym kluczem w
 wycofanie wszystkiego pod tym kluczem nie zostało potwierdzone, strona ustawień **odmawia zmiany
 klucza**: wyłącz zgodę, poczekaj na potwierdzenie bramy, dopiero potem zmień klucz. Gdyby klucz
 został zmieniony poza stroną ustawień, wycofanie czeka na swój klucz, a strona ustawień mówi o
-tym — przywróć poprzedni klucz, a zostanie wysłane. Jeśli brama odrzuciła klucz na stałe
-(`401`, `403`: klucz unieważniony), jego wycofanie nigdy nie zostanie potwierdzone, więc zmiana
-klucza **nie jest wtedy blokowana**; wycofanie zostaje widoczne na stronie ustawień, a teksty
-przekazane pod tym kluczem trzeba wycofać u operatora bramy. Wycofanie czekające na inny klucz niż
-obecny jest usuwane z forum po 30 dniach. Blokada dotyczy tylko tekstu, który faktycznie wyszedł
+tym — przywróć poprzedni klucz, a zostanie wysłane. Tylko jedna odpowiedź zdejmuje
+blokadę: `401` z kodem bramy `brak_klucza` na wycofanie (brama nie zna klucza, np. unieważniony) —
+takie wycofanie nie zostanie potwierdzone pod żadnym kluczem, więc zmiana klucza **nie jest wtedy
+blokowana**; wycofanie zostaje widoczne na stronie ustawień z komunikatem, że teksty przekazane
+pod tym kluczem trzeba wycofać u operatora bramy. Nie zdejmuje jej `403`
+(`nie_ta_powierzchnia`), `401` spoza bramy (serwer pośredniczący, zapora, HTML, inny kod) ani
+błąd serwera — blokada ustępuje wtedy dopiero po potwierdzeniu wycofania — a tekst, który wyszedł pod
+tym kluczem po takiej odmowie, zakłada ją z powrotem. Blokada dotyczy tylko tekstu, który faktycznie wyszedł
 pod kluczem — zgłoszenie wysłane ponownie już bez tekstu jej nie podtrzymuje. Zgodę wyłącza się dopiero po zakolejkowaniu
 jej wycofania: gdy zapis się nie powiedzie, zgoda zostaje włączona, a ponowny zapis ponawia próbę.
 
@@ -424,7 +427,12 @@ wpisy 30 dni po rozstrzygnięciu — także wtedy, gdy ocenianie jest wyłączon
 z wpisem znika wszystko, co rozszerzenie przechowuje o poście: werdykt bramy z wersją, kategoriami
 i sygnałem `wsparcie`, zamaskowany tekst od bramy, oryginał zamaskowanego postu, skróty
 (MD5) wysłanego i opublikowanego tekstu, kod błędu oraz stan i czasy oceny. Zgłoszenia błędnych werdyktów (też te z tekstem, który czekał na wysłanie) są usuwane 30 dni po utworzeniu, a
-potwierdzone wycofania — 30 dni po potwierdzeniu; niepotwierdzone wycofanie nie jest usuwane. Wpisy w dzienniku
+potwierdzone wycofania — 30 dni po potwierdzeniu; niepotwierdzone wycofanie czeka dalej (próba co
+godzinę), a zapominane jest tylko wtedy, gdy nic już nie może zrobić: wycofanie wszystkiego, które
+brama odrzuciła jako nieznany klucz (`401` `brak_klucza`), po 30 dniach od zakolejkowania, oraz
+wycofanie dla innego klucza niż obecny, pod którym nigdy nie wysłano tekstu (niczego by nie
+cofnęło). Każde takie zapomnienie trafia do dziennika błędów jako sama liczba i zakres, bez klucza.
+Wycofanie dla innego klucza, który może być jeszcze dobry, zostaje, dopóki klucz nie wróci. Wpisy w dzienniku
 moderatorów phpBB (temat postu, decyzja rozszerzenia, sygnał `wsparcie`) i zgłoszenia
 rozszerzenia w panelu moderatora (z kopią postu, którą phpBB zachowuje przy każdym
 zgłoszeniu) zostają: to rejestry forum, przechowywane według zasad forum. Na forach o małym
