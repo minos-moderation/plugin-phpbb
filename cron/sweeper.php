@@ -141,9 +141,17 @@ class sweeper extends \phpbb\cron\task\base
 		// Also whatever the switch: a report, text included, is forgotten 30 days after it was
 		// queued (A8), and a withdrawal of consent is sent and sent again until the gateway
 		// confirms it (R6; F3 holds back submitting, not taking consent back).
+		// Each in a block of its own (F6): a failing prune never holds back a withdrawal.
 		try
 		{
 			$done['pruned'] += $this->reports->prune($now - self::RETENTION_S);
+		}
+		catch (\Throwable $e)
+		{
+			$this->forum->log_failure('prune', 0);
+		}
+		try
+		{
 			$done['withdrawn'] = $this->sender->send_withdrawals($now);
 		}
 		catch (\Throwable $e)

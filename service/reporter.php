@@ -139,7 +139,7 @@ class reporter
 	 */
 	public function withdraw_all($now)
 	{
-		$this->reports->queue_withdrawal(report_store::ALL, '', $now);
+		$this->reports->queue_withdrawal(report_store::ALL, '', $now, $this->settings->key_fingerprint());
 	}
 
 	/**
@@ -151,7 +151,7 @@ class reporter
 	 */
 	public function withdraw_one($item_id, $now)
 	{
-		$this->reports->queue_withdrawal(report_store::ONE, $item_id, $now);
+		$this->reports->queue_withdrawal(report_store::ONE, $item_id, $now, $this->settings->key_fingerprint());
 	}
 
 	/**

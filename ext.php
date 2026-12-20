@@ -86,8 +86,8 @@ class ext extends \phpbb\extension\base
 	/**
 	 * Deleting the extension's data: the consent is taken back first (shared rule R7), once,
 	 * while the tables still exist. Never blocks the uninstall on the network: one request
-	 * with a short time limit; when it does not come back with the gateway's `200`, the
-	 * withdrawal dies with the table, and the README says what that leaves at the review.
+	 * with a short time limit, even while a report with a text is in flight; when it does not
+	 * come back with the gateway's `200`, the withdrawal dies with the table, and the README says what that leaves at the review.
 	 *
 	 * @param mixed $old_state The state the last step left.
 	 * @return mixed False when done.
@@ -96,7 +96,8 @@ class ext extends \phpbb\extension\base
 	{
 		if ($old_state === false)
 		{
-			$this->withdraw_everything();
+			// Sent even while a report with a text is in flight: there is no later run.
+			$this->withdraw_everything(true);
 		}
 		return parent::purge_step($old_state);
 	}
@@ -116,9 +117,10 @@ class ext extends \phpbb\extension\base
 	 * phpBB's own services only: the extension's are not in the container of a disabled
 	 * extension. Whatever goes wrong - no key, no table, no network - is left behind.
 	 *
+	 * @param bool $force Send even while a report with a text is in flight.
 	 * @return void
 	 */
-	protected function withdraw_everything()
+	protected function withdraw_everything($force = false)
 	{
 		try
 		{
@@ -130,9 +132,9 @@ class ext extends \phpbb\extension\base
 			}
 			$store = new report_store($this->container->get('dbal.conn'), $prefix . 'minos_reports', $prefix . 'minos_withdrawals');
 			$now = time();
-			$store->queue_withdrawal(report_store::ALL, '', $now);
+			$store->queue_withdrawal(report_store::ALL, '', $now, $settings->key_fingerprint());
 			$sender = new report_sender($settings, $store, $this->transport());
-			$sender->send_withdrawals($now);
+			$sender->send_withdrawals($now, $force);
 		}
 		catch (\Throwable $e)
 		{

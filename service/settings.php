@@ -141,6 +141,29 @@ class settings
 	}
 
 	/**
+	 * Switches the consent on or off (the caller queues the withdrawal first, R6).
+	 *
+	 * @param bool $on Whether the forum consents.
+	 * @return void
+	 */
+	public function set_consent($on)
+	{
+		$this->config->set(self::CONSENT, $on ? 1 : 0);
+	}
+
+	/**
+	 * A fingerprint of the key (SHA-256 of it, never the key): what tells which key a text was
+	 * relayed under, because a key withdraws only its own reports.
+	 *
+	 * @return string '' for no key.
+	 */
+	public function key_fingerprint()
+	{
+		$key = $this->api_key();
+		return ($key !== '') ? hash('sha256', $key) : '';
+	}
+
+	/**
 	 * Whether the forum consented to the text of a wrong-verdict report going to the gateway's
 	 * human review (shared rule R3). Off unless a person switched it on.
 	 *

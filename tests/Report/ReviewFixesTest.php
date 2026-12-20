@@ -1,0 +1,295 @@
+<?php
+
+namespace minos\moderation\tests\Report;
+
+use minos\moderation\controller\acp;
+use minos\moderation\cron\sweeper;
+use minos\moderation\ext;
+use minos\moderation\service\report_sender;
+use minos\moderation\service\report_store;
+use minos\moderation\service\settings;
+use minos\moderation\tests\Fake\Board;
+use minos\moderation\tests\Fake\FormRequest;
+use minos\moderation\tests\Fake\MemoryTemplate;
+use minos\moderation\tests\Fake\RecordingTransport;
+
+/**
+ * What the security review of the reports asked for: a withdrawal goes only under the key its
+ * texts were relayed under; a soft-deleted topic is no report per post; the consent is switched
+ * off only once its withdrawal is queued; a failing prune holds nothing back; an uninstall
+ * sends its withdrawal whatever is in flight; no raw markup in the consent text.
+ */
+final class ReviewFixesTest extends ReportCase
+{
+	const KEY_B = 'wgb2b_nowy-klucz-B-0123456789abcdef0123456789';
+
+	public function testAWithdrawalIsNeverSentUnderAnotherKeyThanTheOneItWasQueuedFor(): void
+	{
+		$this->consent(true);
+		$id = $this->judged('zablokowane');
+		$this->asModerator();
+		$this->restore($id);
+		$this->cron();
+		self::assertArrayHasKey('tekst', $this->sentReports()[0]['body']);
+		$this->board->reporter->withdraw_all(time());
+
+		// The key is replaced behind the form's back (the configuration, a restore of a backup).
+		$this->board->configure(array(), array(settings::API_KEY => self::KEY_B));
+		$this->cron(time() + 5);
+
+		self::assertSame(array(), $this->sentWithdrawals(), 'key B cannot take back what key A sent');
+		self::assertCount(1, $this->board->report_queue->open_withdrawals(), 'it stays open');
+		self::assertSame(1, $this->board->report_queue->withdrawals_for_other_key($this->board->settings->key_fingerprint()));
+		$template = $this->display();
+		self::assertTrue($template->vars['S_MINOS_WITHDRAWAL_OTHER_KEY']);
+
+		// Key A again: the withdrawal goes, and under key A.
+		$this->board->configure(array(), array(settings::API_KEY => Board::KEY));
+		$this->cron(time() + 10);
+		self::assertCount(1, $this->sentWithdrawals());
+		self::assertSame(Board::KEY, $this->sentWithdrawals()[0]['request']['headers']['X-Gateway-Key']);
+		self::assertSame(array(), $this->board->report_queue->open_withdrawals());
+	}
+
+	public function testTheFingerprintIsASha256OfTheKeyAndTheKeyIsNeverStored(): void
+	{
+		$this->consent(true);
+		$id = $this->judged('zablokowane');
+		$this->asModerator();
+		$this->restore($id);
+		$this->cron();
+		$this->board->reporter->withdraw_all(time());
+
+		$expected = hash('sha256', Board::KEY);
+		self::assertSame($expected, $this->reports($id)[0]['key_fp']);
+		self::assertSame($expected, array_values($this->board->report_queue->open_withdrawals())[0]['key_fp']);
+		foreach (array('minos_reports', 'minos_withdrawals') as $table)
+		{
+			$dump = json_encode($this->board->db->pdo->query('SELECT * FROM ' . Board::PREFIX . $table)->fetchAll());
+			self::assertStringNotContainsString(Board::KEY, (string) $dump);
+		}
+	}
+
+	public function testAKeyIsNotReplacedWhileTextsRelayedUnderItAreNotWithdrawn(): void
+	{
+		$this->consent(true);
+		$id = $this->judged('zablokowane');
+		$this->asModerator();
+		$this->restore($id);
+		$this->cron();
+
+		$this->save(array('minos_api_key' => self::KEY_B));
+
+		self::assertSame(Board::KEY, $this->board->settings->api_key(), 'the key stays');
+		self::assertStringContainsString($this->board->language->lang('MINOS_ERROR_KEY_RELAYED'), $this->template->vars['ERROR_MSG']);
+
+		// Consent off, the gateway confirms; now the key may change.
+		$this->save(array('minos_consent' => '0'));
+		$this->cron(time() + 5);
+		self::assertSame(array(), $this->board->report_queue->open_withdrawals());
+		$this->save(array('minos_api_key' => self::KEY_B, 'minos_consent' => '0'));
+		self::assertSame(self::KEY_B, $this->board->settings->api_key());
+	}
+
+	public function testAKeyWithNoTextRelayedUnderItIsReplacedFreely(): void
+	{
+		$this->consent(false);
+		$id = $this->judged('zablokowane');
+		$this->asModerator();
+		$this->restore($id);
+		$this->cron();
+		self::assertArrayNotHasKey('tekst', $this->sentReports()[0]['body']);
+
+		$this->save(array('minos_api_key' => self::KEY_B));
+
+		self::assertSame(self::KEY_B, $this->board->settings->api_key());
+	}
+
+	public function testAWholeTopicSoftDeletedIsNoReportPerPost(): void
+	{
+		$first = $this->judged('bezpieczne');
+		$topic = (int) $this->board->post($first)['topic_id'];
+		$ids = array($first);
+		for ($i = 0; $i < 2; $i++)
+		{
+			$reply = $this->board->posting('Odpowiedź numer ' . $i . ' o pogodzie.', 'reply', array('topic_id' => $topic))['post_id'];
+			self::assertSame(200, $this->board->deliver(array('id' => 'phpbb:' . $reply, 'status' => 'ocenione', 'kwalifikacja' => 'bezpieczne',
+				'kategorie' => array(), 'wsparcie' => false, 'wersja' => '3f0c9a41d2b7e8c5')));
+			$ids[] = $reply;
+		}
+		$this->asModerator();
+		$post = $this->board->post($first);
+
+		$this->board->visibility->set_post_visibility(ITEM_DELETED, false, $topic, (int) $post['forum_id'], self::MODERATOR, time(), 'duplikat', true, true);
+
+		foreach ($ids as $post_id)
+		{
+			self::assertSame(array(), $this->reports($post_id));
+		}
+		// A post hidden by itself still is a report.
+		$this->hide($first);
+		self::assertCount(1, $this->reports($first));
+	}
+
+	public function testTheConsentStaysOnWhenItsWithdrawalCannotBeQueued(): void
+	{
+		$this->consent(true);
+		$this->board->db->pdo->exec('ALTER TABLE ' . Board::PREFIX . 'minos_withdrawals RENAME TO w_tmp');
+		$failed = false;
+		try
+		{
+			$this->save(array('minos_consent' => '0'));
+		}
+		catch (\Throwable $e)
+		{
+			$failed = true;
+		}
+		$this->board->db->pdo->exec('ALTER TABLE w_tmp RENAME TO ' . Board::PREFIX . 'minos_withdrawals');
+
+		self::assertTrue($failed);
+		self::assertTrue($this->board->settings->consent(), 'not switched off without its withdrawal');
+
+		// The administrator saves again: the withdrawal is queued and the consent goes off.
+		$this->save(array('minos_consent' => '0'));
+		self::assertFalse($this->board->settings->consent());
+		self::assertCount(1, $this->board->report_queue->open_withdrawals());
+	}
+
+	public function testAFailingPruneNeverHoldsBackTheWithdrawals(): void
+	{
+		$this->board->reporter->withdraw_all(time());
+		$store = new class($this->board->db, Board::PREFIX . 'minos_reports', Board::PREFIX . 'minos_withdrawals') extends report_store {
+			public function prune($cutoff)
+			{
+				throw new \RuntimeException('prune');
+			}
+		};
+		$sender = new report_sender($this->board->settings, $store, $this->gateway, $this->board->forum);
+		$sweeper = new sweeper($this->board->config, $this->board->settings, $this->board->store, $this->board->submitter, $this->board->applier,
+			$this->board->forum, $store, $sender);
+
+		$sweeper->sweep(time());
+
+		self::assertCount(1, $this->sentWithdrawals());
+		self::assertSame(array(), $this->board->report_queue->open_withdrawals());
+		self::assertNotSame(array(), $this->board->log->of('LOG_MINOS_ROW_FAILED'), 'the failure is logged');
+	}
+
+	public function testUninstallingSendsTheWithdrawalEvenWhileATextIsInFlight(): void
+	{
+		$this->consent(true);
+		$id = $this->judged('zablokowane');
+		$this->asModerator();
+		$this->restore($id);
+		$this->board->report_queue->mark_sending((int) $this->reports($id)[0]['report_id'], time(), true, $this->board->settings->key_fingerprint());
+		$gateway = new RecordingTransport();
+		$extension = $this->extension($gateway);
+
+		$extension->purge_step(false);
+
+		self::assertCount(1, $gateway->to('/api/v1/b2b/zgloszenia/wycofanie'));
+		self::assertSame(array(), $this->board->report_queue->open_withdrawals());
+	}
+
+	public function testDisablingStillWaitsForATextInFlight(): void
+	{
+		$this->consent(true);
+		$id = $this->judged('zablokowane');
+		$this->asModerator();
+		$this->restore($id);
+		$this->board->report_queue->mark_sending((int) $this->reports($id)[0]['report_id'], time(), true, $this->board->settings->key_fingerprint());
+		$gateway = new RecordingTransport();
+
+		$this->extension($gateway)->disable_step(false);
+
+		self::assertSame(array(), $gateway->to('/api/v1/b2b/zgloszenia/wycofanie'), 'the table survives: the cron sends it after the report');
+		self::assertCount(1, $this->board->report_queue->open_withdrawals());
+	}
+
+	public function testTheConsentTextHasNoRawMarkup(): void
+	{
+		foreach (array('pl', 'en') as $lang)
+		{
+			$strings = (function ($file) {
+				$lang = array();
+				include $file;
+				return $lang;
+			})(__DIR__ . '/../../language/' . $lang . '/acp.php');
+			self::assertStringNotContainsString('<', $strings['MINOS_CONSENT_INTRO'], $lang);
+			self::assertStringContainsString('phpbb:NUMER', $strings['MINOS_CONSENT_INTRO'], $lang);
+		}
+	}
+
+	/** @var MemoryTemplate */
+	private $template;
+
+	private function extension(RecordingTransport $gateway)
+	{
+		$board = $this->board;
+		$container = new class($board) {
+			private $board;
+
+			public function __construct($board)
+			{
+				$this->board = $board;
+			}
+
+			public function get($id)
+			{
+				$map = array('config' => $this->board->config, 'config_text' => $this->board->config_text, 'dbal.conn' => $this->board->db);
+				return $map[$id];
+			}
+
+			public function getParameter($name)
+			{
+				return ($name === 'core.table_prefix') ? Board::PREFIX : null;
+			}
+		};
+		return new class($container, $gateway) extends ext {
+			public $gateway;
+
+			public function __construct($container, $gateway)
+			{
+				parent::__construct($container);
+				$this->gateway = $gateway;
+			}
+
+			protected function transport()
+			{
+				return $this->gateway;
+			}
+		};
+	}
+
+	private function display(): MemoryTemplate
+	{
+		return $this->form(array());
+	}
+
+	private function save(array $fields): void
+	{
+		$this->form($fields + array('submit' => '1'));
+	}
+
+	private function form(array $fields): MemoryTemplate
+	{
+		$fields += array(
+			'minos_enabled'     => '1',
+			'minos_gateway_url' => Board::GATEWAY,
+			'minos_profile'     => 'forum_adult',
+			'minos_fail_mode'   => 'fail-closed',
+			'minos_timeout_min' => '20',
+			'minos_censored'    => 'publish',
+			'minos_blocked'     => 'hold',
+		);
+		if (!isset($fields['minos_consent']))
+		{
+			$fields['minos_consent'] = $this->board->settings->consent() ? '1' : '0';
+		}
+		$this->template = new MemoryTemplate();
+		$controller = new acp($this->board->settings, $this->board->store, $this->board->forum, $this->board->reporter, $this->board->report_queue,
+			new FormRequest($fields), $this->template, $this->board->language, $this->board->log, $this->board->user, new \phpbb\controller\helper(), './', 'php');
+		$controller->display('index.php?i=1');
+		return $this->template;
+	}
+}

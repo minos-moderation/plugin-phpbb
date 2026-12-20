@@ -32,7 +32,8 @@ use minos\moderation\platform\forum;
  *
  * A withdrawal is never dropped (R6): the same retries, until a `200`; a `4xx` other than
  * `429` is logged and told to the administrator, and the withdrawal stays queued (tried again
- * hourly) until the configuration is mended. It waits for a report that carries a text and is
+ * hourly) until the configuration is mended. A withdrawal is sent only under the key it was
+ * queued for (a fingerprint of it is stored, never the key): under another key it stays open. It waits for a report that carries a text and is
  * in flight, and when such a report is answered after a withdrawal that covers it, the
  * withdrawal of its id is queued again, so a text never outlives its consent at the review.
  *
@@ -119,18 +120,27 @@ class report_sender
 	 * Sends the due withdrawals, whatever the switch (R6), unless a report with a text is in
 	 * flight.
 	 *
-	 * @param int $now Unix seconds.
+	 * @param int  $now   Unix seconds.
+	 * @param bool $force Send even while such a report is in flight (an uninstall: the queue dies
+	 *     with its table, so waiting is no option).
 	 * @return int How many withdrawals were confirmed.
 	 */
-	public function send_withdrawals($now)
+	public function send_withdrawals($now, $force = false)
 	{
-		if (!$this->settings->can_call() || $this->reports->text_in_flight($now))
+		if (!$this->settings->can_call() || (!$force && $this->reports->text_in_flight($now)))
 		{
 			return 0;
 		}
 		$done = 0;
+		$fingerprint = $this->settings->key_fingerprint();
 		foreach ($this->reports->due_withdrawals($now, self::BATCH) as $withdrawal)
 		{
+			if ((string) $withdrawal['key_fp'] !== '' && !hash_equals((string) $withdrawal['key_fp'], $fingerprint))
+			{
+				// A key withdraws only the reports it sent: under another key the gateway would
+				// confirm a withdrawal that takes nothing back. It stays open, and the ACP says so.
+				continue;
+			}
 			try
 			{
 				$result = $this->send_withdrawal($withdrawal, $now);
@@ -186,7 +196,7 @@ class report_sender
 		}
 		$id = (int) $report['report_id'];
 		// Recorded before the request leaves: a restart finds the report in flight.
-		$this->reports->mark_sending($id, $now, $with_text);
+		$this->reports->mark_sending($id, $now, $with_text, $this->settings->key_fingerprint());
 
 		list($status, $data, $code, $wait) = $this->post(self::REPORT_PATH, $body);
 		if ($status === 200)
@@ -201,7 +211,7 @@ class report_sender
 			if ($with_text && $this->reports->withdrawn_since((string) $report['item_id'], (int) $now))
 			{
 				// A withdrawal was queued while the text was on its way.
-				$this->reports->queue_withdrawal(report_store::ONE, (string) $report['item_id'], $now);
+				$this->reports->queue_withdrawal(report_store::ONE, (string) $report['item_id'], $now, $this->settings->key_fingerprint());
 			}
 			return 1;
 		}

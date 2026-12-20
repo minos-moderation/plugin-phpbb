@@ -108,7 +108,13 @@ class decisions implements EventSubscriberInterface
 		$post_ids = array_filter((array) $event['post_id']);
 		if (!$post_ids)
 		{
-			// A whole topic (`set_topic_visibility()`): phpBB passes no post ids.
+			if ($label === 'zablokowane')
+			{
+				// A whole topic soft-deleted is one decision about a topic, not one wrong verdict
+				// per post (R1, R5): nothing is reported.
+				return;
+			}
+			// A whole topic made visible (`set_topic_visibility()`): phpBB passes no post ids.
 			$post_ids = $this->forum->posts_changed_by((int) $event['topic_id'], (int) $event['visibility'], (int) $event['user_id'], (int) $event['time']);
 		}
 		foreach ($post_ids as $post_id)

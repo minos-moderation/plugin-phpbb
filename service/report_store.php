@@ -138,12 +138,17 @@ class report_store
 	 * @param int  $id        The report.
 	 * @param int  $now       Unix seconds.
 	 * @param bool $with_text Whether `tekst` is in the request.
+	 * @param string $key_fp  The fingerprint of the key it goes under: kept when the request
+	 *     carries the text (only that key can withdraw it), and never wiped by a later one that
+	 *     does not.
 	 * @return void
 	 */
-	public function mark_sending($id, $now, $with_text)
+	public function mark_sending($id, $now, $with_text, $key_fp = '')
 	{
 		$this->db->sql_query('UPDATE ' . $this->reports . " SET status = '" . self::SENDING . "', started_at = " . (int) $now . ',
-			text_sent = ' . ($with_text ? 1 : 0) . ', attempts = attempts + 1 WHERE report_id = ' . (int) $id);
+			text_sent = ' . ($with_text ? 1 : 0) . ', attempts = attempts + 1'
+			. (($with_text && self::fingerprint($key_fp) !== '') ? ", key_fp = '" . self::fingerprint($key_fp) . "'" : '')
+			. ' WHERE report_id = ' . (int) $id);
 	}
 
 	/**
@@ -208,13 +213,42 @@ class report_store
 	 * @param string $scope   {@see ALL} or {@see ONE}.
 	 * @param string $item_id The item id for {@see ONE}.
 	 * @param int    $now     Unix seconds.
+	 * @param string $key_fp  The fingerprint of the key it is for: a key withdraws only its own
+	 *     reports, so it is sent under that key alone ('' for any).
 	 * @return void
 	 */
-	public function queue_withdrawal($scope, $item_id, $now)
+	public function queue_withdrawal($scope, $item_id, $now, $key_fp = '')
+	{
+		// One transaction: the withdrawal is queued together with the deletion of the waiting
+		// texts, or neither.
+		$this->db->sql_transaction('begin');
+		try
+		{
+			$this->insert_withdrawal($scope, $item_id, $now, $key_fp);
+			$this->db->sql_query('UPDATE ' . $this->reports . " SET assessed_text = ''
+				WHERE assessed_text <> ''" . (($scope === self::ONE) ? " AND item_id = '" . $this->db->sql_escape((string) $item_id) . "'" : ''));
+			$this->db->sql_transaction('commit');
+		}
+		catch (\Throwable $e)
+		{
+			$this->db->sql_transaction('rollback');
+			throw $e;
+		}
+	}
+
+	/**
+	 * @param string $scope   {@see ALL} or {@see ONE}.
+	 * @param string $item_id The item id for {@see ONE}.
+	 * @param int    $now     Unix seconds.
+	 * @param string $key_fp  The key's fingerprint.
+	 * @return void
+	 */
+	protected function insert_withdrawal($scope, $item_id, $now, $key_fp)
 	{
 		$this->db->sql_query('INSERT INTO ' . $this->withdrawals . ' ' . $this->db->sql_build_array('INSERT', array(
 			'scope'      => ($scope === self::ONE) ? self::ONE : self::ALL,
 			'item_id'    => ($scope === self::ONE) ? (string) $item_id : '',
+			'key_fp'     => self::fingerprint($key_fp),
 			'status'     => self::QUEUED,
 			'error_code' => '',
 			'attempts'   => 0,
@@ -222,8 +256,40 @@ class report_store
 			'retry_at'   => (int) $now,
 			'handled_at' => 0,
 		)));
-		$this->db->sql_query('UPDATE ' . $this->reports . " SET assessed_text = ''
-			WHERE assessed_text <> ''" . (($scope === self::ONE) ? " AND item_id = '" . $this->db->sql_escape((string) $item_id) . "'" : ''));
+	}
+
+	/**
+	 * Whether a text was relayed under a key and no confirmed withdrawal of everything for that
+	 * key came after it: such a key must not be replaced, because only it can take the text
+	 * back at the review.
+	 *
+	 * @param string $key_fp The key's fingerprint.
+	 * @return bool
+	 */
+	public function texts_relayed_under($key_fp)
+	{
+		$fp = self::fingerprint($key_fp);
+		if ($fp === '')
+		{
+			return false;
+		}
+		$result = $this->db->sql_query('SELECT MAX(created_at) AS since FROM ' . $this->withdrawals . "
+			WHERE scope = '" . self::ALL . "' AND status = '" . self::DONE . "' AND key_fp = '" . $fp . "'");
+		$row = $this->db->sql_fetchrow($result);
+		$this->db->sql_freeresult($result);
+		$since = $row ? (int) $row['since'] : 0;
+		return $this->count($this->reports, "key_fp = '" . $fp . "' AND started_at > " . $since) > 0;
+	}
+
+	/**
+	 * How many withdrawals wait for another key than the one the forum has now.
+	 *
+	 * @param string $key_fp The current key's fingerprint.
+	 * @return int
+	 */
+	public function withdrawals_for_other_key($key_fp)
+	{
+		return $this->count($this->withdrawals, "status = '" . self::QUEUED . "' AND key_fp <> '' AND key_fp <> '" . self::fingerprint($key_fp) . "'");
 	}
 
 	/**
@@ -363,6 +429,17 @@ class report_store
 		$row = $this->db->sql_fetchrow($result);
 		$this->db->sql_freeresult($result);
 		return $row ? (int) $row['total'] : 0;
+	}
+
+	/**
+	 * A key fingerprint that is safe to store: 64 hex digits, else ''.
+	 *
+	 * @param string $fp The fingerprint.
+	 * @return string
+	 */
+	protected static function fingerprint($fp)
+	{
+		return preg_match('/^[a-f0-9]{64}$/', (string) $fp) ? (string) $fp : '';
 	}
 
 	/**

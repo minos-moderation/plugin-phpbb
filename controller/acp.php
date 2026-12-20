@@ -141,7 +141,24 @@ class acp
 			{
 				$was_enabled = $this->settings->enabled();
 				$had_consent = $this->settings->consent();
-				$errors = $this->settings->save($this->read_form(), array_column($groups, 'group_id'));
+				$form = $this->read_form();
+				$consent_off = ($had_consent && empty($form['consent']));
+				if ($consent_off)
+				{
+					// The consent is switched off only after its withdrawal is queued (below): a
+					// failure in between leaves it on, and the next save tries again.
+					unset($form['consent']);
+				}
+				if ($this->key_is_replaced($form['api_key']))
+				{
+					// Texts were relayed under this key and no withdrawal was confirmed under it:
+					// only this key can take them back at the review.
+					$errors = array('MINOS_ERROR_KEY_RELAYED');
+				}
+				else
+				{
+					$errors = $this->settings->save($form, array_column($groups, 'group_id'));
+				}
 				if (!$errors)
 				{
 					$saved = true;
@@ -155,11 +172,13 @@ class acp
 						// Switched off: what waits is the moderators' alone now.
 						$this->notify_waiting();
 					}
-					if ($had_consent && !$this->settings->consent())
+					if ($consent_off)
 					{
-						// The consent is taken back: kept and sent until the gateway confirms (R6),
-						// and the text any waiting report holds is deleted with it.
+						// The consent is taken back: queued first (with the deletion of the text any
+						// waiting report holds), and kept and sent until the gateway confirms (R6);
+						// only then is it switched off.
 						$this->reporter->withdraw_all(time());
+						$this->settings->set_consent(false);
 					}
 					$this->log->add('admin', $this->user->data['user_id'], $this->user->ip, 'LOG_MINOS_SETTINGS_UPDATED');
 				}
@@ -206,6 +225,8 @@ class acp
 			'S_MINOS_CONSENT'       => $this->settings->consent(),
 			'S_MINOS_TEXT_LOST'     => $text_lost > 0,
 			'MINOS_TEXT_LOST'       => ($text_lost > 0) ? self::escape($this->language->lang('MINOS_TEXT_LOST', $this->user->format_date($text_lost))) : '',
+			'S_MINOS_WITHDRAWAL_OTHER_KEY' => $this->reports->withdrawals_for_other_key($this->settings->key_fingerprint()) > 0,
+			'MINOS_WITHDRAWAL_OTHER_KEY'   => self::escape($this->language->lang('MINOS_WITHDRAWAL_OTHER_KEY')),
 			'S_MINOS_REPORTS_WAIT'  => ($waiting_reports['reports'] + $waiting_reports['withdrawals']) > 0,
 			'MINOS_REPORTS_WAIT'    => self::escape($this->language->lang('MINOS_REPORTS_WAIT', $waiting_reports['reports'], $waiting_reports['withdrawals'])),
 			'S_MINOS_REJECTED'      => $rejections !== null,
@@ -298,6 +319,20 @@ class acp
 			'groups'         => $this->request->variable('minos_groups', array(0)),
 			'consent'        => $this->request->variable('minos_consent', 0),
 		);
+	}
+
+	/**
+	 * Whether a key is being replaced that texts were relayed under, with no confirmed
+	 * withdrawal of them yet.
+	 *
+	 * @param string $new_key The key the form carries ('' keeps the current one).
+	 * @return bool
+	 */
+	protected function key_is_replaced($new_key)
+	{
+		$current = $this->settings->key_fingerprint();
+		return $new_key !== '' && $current !== '' && !hash_equals($current, hash('sha256', $new_key))
+			&& $this->reports->texts_relayed_under($current);
 	}
 
 	/**

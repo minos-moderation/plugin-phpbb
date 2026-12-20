@@ -342,7 +342,9 @@ werdykt (brama liczy takie zgłoszenia, żeby mierzyć, jak często się myli):
 - moderator przywraca albo zatwierdza z kolejki post, który brama zablokowała
   (`zablokowane` → `bezpieczne`);
 - moderator ukrywa (usuwa miękko) albo odrzuca w kolejce post, który brama przepuściła
-  (`bezpieczne` albo `ocenzurowane` → `zablokowane`).
+  (`bezpieczne` albo `ocenzurowane` → `zablokowane`). Usunięcie miękkie **całego tematu** nie jest
+  zgłaszane: to jedna decyzja o temacie, a nie jeden błędny werdykt na każdy post (ukrycie
+  pojedynczego postu jest zgłaszane).
 
 Nie jest zgłaszane: nic dla postu bez werdyktu (`nieocenione`, brak werdyktu w czasie
 oczekiwania, post niewysłany), żadna decyzja samego rozszerzenia (tryb awarii, spóźniony
@@ -388,11 +390,21 @@ a wycofanie zostaje w kolejce (próba co godzinę), więc trzeba poprawić klucz
 recenzenta ręcznie (u operatora bramy). Wycofanie czeka na zgłoszenie z tekstem, które jest
 właśnie wysyłane, i jest ponawiane po nim, jeśli było już po wycofaniu.
 
+**Przed zmianą klucza wycofaj zgodę.** Klucz wycofuje tylko zgłoszenia, które sam wysłał, więc
+wycofanie jest wysyłane wyłącznie pod kluczem, dla którego je zakolejkowano (rozszerzenie
+przechowuje jego odcisk SHA-256, nigdy sam klucz). Dopóki pod obecnym kluczem wysłano tekst, a
+wycofanie wszystkiego pod tym kluczem nie zostało potwierdzone, strona ustawień **odmawia zmiany
+klucza**: wyłącz zgodę, poczekaj na potwierdzenie bramy, dopiero potem zmień klucz. Gdyby klucz
+został zmieniony poza stroną ustawień, wycofanie czeka na swój klucz, a strona ustawień mówi o
+tym — przywróć poprzedni klucz, a zostanie wysłane. Zgodę wyłącza się dopiero po zakolejkowaniu
+jej wycofania: gdy zapis się nie powiedzie, zgoda zostaje włączona, a ponowny zapis ponawia próbę.
+
 **Przed unieważnieniem klucza albo usunięciem rozszerzenia wycofaj zgodę** i poczekaj, aż
 strona ustawień przestanie pokazywać oczekujące wycofania: unieważniony klucz niczego nie
 wycofa, a teksty, które brama przekazała do recenzji, zostają tam do końca jej okresu
 przechowywania. Wyłączenie i **Usuń dane** w menedżerze rozszerzeń próbują wysłać wycofanie
-wszystkiego jeden raz (z krótkim limitem czasu) i nie czekają na sieć; jeśli brama go nie
+wszystkiego jeden raz (z krótkim limitem czasu) i nie czekają na sieć (**Usuń dane** wysyła je
+także wtedy, gdy zgłoszenie z tekstem jest właśnie w drodze — później nie będzie już okazji); jeśli brama go nie
 potwierdzi, wycofanie przepada razem z tabelą (po „Usuń dane” nikt nie ponowi go z forum), a
 teksty zostają u recenzenta aż do końca jego okresu przechowywania — wtedy trzeba je wycofać u
 operatora bramy.
