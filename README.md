@@ -199,6 +199,12 @@ godziną, do której rozszerzenie nie wysyła postów; znika po pierwszym przyj�
 Zapisanie ustawień kończy przerwę: po zmianie klucza (np. na płatny) albo adresu bramy
 zapisz ustawienia, aby spróbować od razu — następny post zostanie wysłany (jeśli brama nadal
 odmawia, przerwa wraca po tej jednej odmowie).
+Odpowiedź `503` z kodem `klucz_odtwarzany`, `magazyn_kluczy_nieuzgodniony` albo
+`magazyn_niedostepny` (magazyn kluczy bramy jest chwilowo niedostępny) to też tylko przerwa:
+klucz zostaje zapisany i nie jest uznawany za nieważny (nieważny jest dopiero po odpowiedzi
+`401`), posty czekają, a rozszerzenie wysyła je ponownie tym samym kluczem po czasie
+wskazanym przez bramę (`ponow_za_s`). Strona ustawień pokazuje wtedy kod i godzinę, do której
+rozszerzenie czeka.
 Gdy brama odrzuca żądanie z innego powodu (np. nieznany klucz, brak webhooka, niedozwolony
 profil), ponawianie nie pomoże: posty obsługuje tryb awarii, a kod błędu trafia do
 dziennika błędów phpBB i na stronę ustawień, z krótkim objaśnieniem.

@@ -369,6 +369,42 @@ final class AcpControllerTest extends TestCase
 		self::assertSame($this->board->language->lang('MINOS_REPORTS_WAIT', 0, 1), $this->template->vars['MINOS_REPORTS_WAIT']);
 	}
 
+	/**
+	 * @return array<string,array{0:string,1:int}>
+	 */
+	public function keyStoreRefusals(): array
+	{
+		return array(
+			'the key is being restored'       => array('klucz_odtwarzany', 300),
+			'the key store is not reconciled' => array('magazyn_kluczy_nieuzgodniony', 300),
+			'the key store is unavailable'    => array('magazyn_niedostepny', 30),
+		);
+	}
+
+	/**
+	 * Shared rule F11: the administrator sees the code and that the plugin waits, never that
+	 * the key is invalid, and the key stays in the form as saved.
+	 *
+	 * @dataProvider keyStoreRefusals
+	 */
+	public function testAKeyStoreRefusalIsShownAsAPauseWithItsCodeNeverAsAnInvalidKey(string $code, int $wait): void
+	{
+		$this->board->transport->refuse(503, $code, $wait);
+		$this->board->posting('Wpis w czasie przerwy magazynu kluczy.');
+
+		$this->show(new FormRequest());
+
+		$hour = gmdate('H:i', $this->board->settings->pause(time())['until']);
+		self::assertTrue($this->template->vars['S_MINOS_PAUSE']);
+		self::assertSame($this->board->language->lang('MINOS_PAUSE_KEYSTORE', $hour, $code), $this->template->vars['MINOS_PAUSE']);
+		self::assertStringContainsString($code, $this->template->vars['MINOS_PAUSE']);
+		self::assertStringNotContainsString('nieprawidłow', $this->template->vars['MINOS_PAUSE']);
+		self::assertFalse($this->template->vars['S_MINOS_LAST_ERROR'], 'not a configuration error');
+		self::assertTrue($this->template->vars['S_MINOS_READY']);
+		self::assertSame(Board::KEY, $this->board->settings->api_key(), 'the key stays configured');
+		self::assertStringNotContainsString(Board::KEY, $this->template->everything());
+	}
+
 	public function testSwitchedOnWithoutAKeyThePageSaysWhatIsMissing(): void
 	{
 		$this->board->configure(array(), array(settings::API_KEY => ''));

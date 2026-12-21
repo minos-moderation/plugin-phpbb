@@ -71,6 +71,14 @@ class settings
 	 */
 	const PAUSE_FOREIGN = 'foreign';
 
+	/**
+	 * The gateway's three `503`s of its key store (shared rule F11): the key's record is being
+	 * restored, the store is not reconciled yet, the store is unavailable. They are transient
+	 * and never say the key is refused (only a `401` does); the pause they start is shown with
+	 * its code and never as an invalid key.
+	 */
+	const KEYSTORE_CODES = array('klucz_odtwarzany', 'magazyn_kluczy_nieuzgodniony', 'magazyn_niedostepny');
+
 	/** Every kind of the gateway's pause. */
 	const PAUSE_KINDS = array(self::PAUSE_LIMIT, self::PAUSE_OVERLOAD, self::PAUSE_KEY, self::PAUSE_UNAVAILABLE, self::PAUSE_FOREIGN);
 

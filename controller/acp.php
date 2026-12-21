@@ -216,8 +216,7 @@ class acp
 			'MINOS_TIMEOUT_MIN_MAX' => settings::MAX_TIMEOUT_MIN,
 			'MINOS_WEBHOOK_URL'     => self::escape($this->webhook_url()),
 			'S_MINOS_PAUSE'         => $pause !== null,
-			'MINOS_PAUSE'           => ($pause !== null) ? self::escape($this->language->lang('MINOS_PAUSE_' . strtoupper($pause['kind']),
-				$this->user->format_date($pause['until'], 'H:i'))) : '',
+			'MINOS_PAUSE'           => ($pause !== null) ? self::escape($this->pause_text($pause)) : '',
 			'S_MINOS_LAST_ERROR'    => $last_error !== null,
 			'MINOS_LAST_ERROR'      => ($last_error !== null) ? self::escape($last_error['status'] . ' ' . $last_error['code']) : '',
 			'MINOS_LAST_ERROR_HELP' => ($last_error !== null) ? self::escape($this->error_help($last_error['code'])) : '',
@@ -424,6 +423,23 @@ class acp
 		$key = 'G_' . strtoupper($group['group_name']);
 		$text = $group['special'] ? $this->language->lang($key) : $key;
 		return ($text === $key) ? $group['group_name'] : $text;
+	}
+
+	/**
+	 * The text of the gateway's pause. A pause the key store's `503` started (shared rule F11)
+	 * says that the plugin waits, and the code - never that the key is invalid.
+	 *
+	 * @param array{kind:string,code:string,until:int} $pause The pause.
+	 * @return string
+	 */
+	protected function pause_text(array $pause)
+	{
+		$hour = $this->user->format_date($pause['until'], 'H:i');
+		if ($pause['kind'] === settings::PAUSE_UNAVAILABLE && in_array($pause['code'], settings::KEYSTORE_CODES, true))
+		{
+			return $this->language->lang('MINOS_PAUSE_KEYSTORE', $hour, $pause['code']);
+		}
+		return $this->language->lang('MINOS_PAUSE_' . strtoupper($pause['kind']), $hour);
 	}
 
 	/**
