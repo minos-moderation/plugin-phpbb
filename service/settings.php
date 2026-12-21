@@ -110,6 +110,8 @@ class settings
 	const PAUSE_UNTIL = 'minos_moderation_pause_until';
 	const PAUSE_CODE = 'minos_moderation_pause_code';
 	const SIGNATURE_REJECTED = 'minos_moderation_signature_rejected';
+	const CONSENT = 'minos_moderation_consent';
+	const TEXT_LOST = 'minos_moderation_text_lost';
 
 	/** `config_text` keys. */
 	const API_KEY = 'minos_moderation_api_key';
@@ -144,6 +146,74 @@ class settings
 	public function enabled()
 	{
 		return !empty($this->config[self::ENABLED]);
+	}
+
+	/**
+	 * Switches the consent on or off (the caller queues the withdrawal first, R6).
+	 *
+	 * @param bool $on Whether the forum consents.
+	 * @return void
+	 */
+	public function set_consent($on)
+	{
+		$this->config->set(self::CONSENT, $on ? 1 : 0);
+	}
+
+	/**
+	 * A fingerprint of the key (SHA-256 of it, never the key): what tells which key a text was
+	 * relayed under, because a key withdraws only its own reports.
+	 *
+	 * @return string '' for no key.
+	 */
+	public function key_fingerprint()
+	{
+		$key = $this->api_key();
+		return ($key !== '') ? hash('sha256', $key) : '';
+	}
+
+	/**
+	 * Whether the forum consented to the text of a wrong-verdict report going to the gateway's
+	 * human review (shared rule R3). Off unless a person switched it on.
+	 *
+	 * @return bool
+	 */
+	public function consent()
+	{
+		return !empty($this->config[self::CONSENT]);
+	}
+
+	/**
+	 * Whether a request that carries the key can be made at all: a key and a usable gateway
+	 * address. A withdrawal needs no more (shared rule R6), not the webhook secret and not the
+	 * switch.
+	 *
+	 * @return bool
+	 */
+	public function can_call()
+	{
+		return $this->api_key() !== '' && $this->gateway_url() !== '';
+	}
+
+	/**
+	 * Remembers that the review refused a consented text for good (`odrzucone`): the report
+	 * was counted, the text is lost and is not sent again (shared rule R4).
+	 *
+	 * @param int $now Unix seconds.
+	 * @return void
+	 */
+	public function record_text_lost($now)
+	{
+		$this->config->set(self::TEXT_LOST, (int) $now, false);
+	}
+
+	/**
+	 * When the review last refused a consented text for good.
+	 *
+	 * @return int Unix seconds, 0 for never.
+	 */
+	public function text_lost()
+	{
+		return (int) $this->config[self::TEXT_LOST];
 	}
 
 	/**
@@ -463,7 +533,8 @@ class settings
 	 *
 	 * @param array<string,mixed> $values enabled (bool), gateway_url, api_key, webhook_secret,
 	 *     profile, fail_mode, censored, blocked (strings), timeout_min (int), forums (int[]),
-	 *     groups (int[], optional: none selected means every group).
+	 *     groups (int[], optional: none selected means every group), consent (bool, optional:
+	 *     absent leaves the consent as it is).
 	 * @param array<int,int>      $known_groups The board's group ids: a selected group must be one.
 	 * @return array<int,string> Language keys of the problems; empty when everything was saved.
 	 */
@@ -534,6 +605,10 @@ class settings
 		$this->config->set(self::TIMEOUT_MIN, $timeout);
 		$this->config->set(self::CENSORED, $censored);
 		$this->config->set(self::BLOCKED, $blocked);
+		if (isset($values['consent']))
+		{
+			$this->config->set(self::CONSENT, empty($values['consent']) ? 0 : 1);
+		}
 		$this->set_text(self::FORUMS, $forums ? json_encode(array_values($forums)) : '');
 		$this->set_text(self::GROUPS, $groups ? json_encode(array_values($groups)) : '');
 		if ($key !== '')

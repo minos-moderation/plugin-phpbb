@@ -72,6 +72,15 @@ $lang = array_merge($lang, array(
 	'MINOS_PAUSE_KEYSTORE'       => 'Magazyn kluczy bramy jest chwilowo niedostępny (kod: %2$s). Klucz nie jest unieważniony i zostaje zapisany: to przerwa po stronie bramy, nie błąd konfiguracji. Do %1$s rozszerzenie nie wysyła postów do bramy: czekają w kolejce i wyśle je zadanie cron tym samym kluczem; post, którego brama nie przyjmie w czasie oczekiwania na werdykt, trafia do trybu awarii (fail-closed: czeka na moderatora; fail-open: jest publikowany bez oceny).',
 	'MINOS_PAUSE_FOREIGN'        => 'Pod adresem bramy odpowiedziało coś innego niż brama (odpowiedź 2xx inna niż 202, np. strona logowania serwera pośredniczącego), więc posty nie zostały przyjęte. Sprawdź adres bramy. Do %s rozszerzenie nie wysyła postów do bramy: czekają w kolejce i wyśle je zadanie cron; post, którego brama nie przyjmie w czasie oczekiwania na werdykt, trafia do trybu awarii (fail-closed: czeka na moderatora; fail-open: jest publikowany bez oceny). Zapisz ustawienia (np. po zmianie adresu bramy), aby spróbować od razu: następny post zostanie wysłany.',
 
+	'MINOS_CONSENT_LEGEND'       => 'Zgłaszanie błędnych werdyktów',
+	'MINOS_CONSENT_INTRO'        => 'Gdy moderator przywróci post, który brama zablokowała, albo ukryje post, który brama przepuściła, rozszerzenie zgłasza to bramie jako błędny werdykt. Zgłoszenie zawiera wyłącznie identyfikator postu (phpbb:NUMER), etykietę werdyktu, etykietę po decyzji moderatora i profil oceny — liczby, nie treść. Nigdy nie zawiera danych konta autora ani moderatora.',
+	'MINOS_CONSENT'              => 'Przekazuj tekst do recenzji',
+	'MINOS_CONSENT_EXPLAIN'      => 'Domyślnie wyłączone. Po włączeniu do zgłoszenia dołączany jest tekst postu w takiej postaci, w jakiej został oceniony (pierwsze 3000 znaków, razem z tytułem tematu i ankietą), wysyłany do bramy Wergiliusz, która przekazuje go do ręcznej recenzji przez człowieka; brama niczego z niego nie zachowuje. Bez tej zgody zgłoszenie zawiera tylko etykiety i liczby. Wyłączenie zgody cofa ją: rozszerzenie wysyła do bramy wycofanie wszystkich zgłoszeń i ponawia je, aż brama je potwierdzi, także gdy ocenianie jest wyłączone; tekst, który czekał w zgłoszeniu, jest usuwany. Tekst, który brama już przekazała do recenzji, zostaje tam do końca jej okresu przechowywania, jeśli wycofanie nie dotrze (np. po unieważnieniu klucza).',
+	'MINOS_TEXT_LOST'            => 'Brama policzyła zgłoszenie, ale recenzja odrzuciła przekazany tekst (ostatnio: %s). Zgodny z ustawieniem tekst został utracony i nie będzie wysyłany ponownie.',
+	'MINOS_WITHDRAWAL_OTHER_KEY' => 'Wycofanie zgody czeka na klucz, pod którym wysłano tekst: klucz brama wycofuje tylko własne zgłoszenia, więc wycofanie nie zostanie wysłane pod obecnym kluczem. Przywróć poprzedni klucz, a wycofanie zostanie wysłane i potwierdzone.',
+	'MINOS_WITHDRAWAL_KEY_REVOKED' => 'Brama odrzuciła poprzedni klucz (brak_klucza): wycofanie zgody wysłanych pod nim tekstów nie może zostać potwierdzone pod żadnym kluczem. Skontaktuj się z operatorem bramy, żeby wycofał te teksty u recenzenta; wpis znika z forum po 30 dniach.',
+	'MINOS_REPORTS_WAIT'         => 'Zgłoszenia czekające na wysłanie do bramy: %1$d; wycofania zgody czekające na potwierdzenie bramy: %2$d. Rozszerzenie ponawia je, aż brama odpowie; wycofania także przy wyłączonym ocenianiu.',
+
 	'MINOS_LAST_ERROR'           => 'Ostatni błąd konfiguracji',
 	'MINOS_LAST_ERROR_EXPLAIN'   => 'Brama odrzuciła żądanie, a posty obsłużono zgodnie z trybem awarii. Wpis jest też w dzienniku błędów.',
 
@@ -115,6 +124,7 @@ $lang = array_merge($lang, array(
 	'MINOS_STATUS_SUPERSEDED'    => 'Rozstrzygnięty przez moderatora',
 
 	'MINOS_ERROR_GATEWAY_URL'    => 'Adres bramy musi zaczynać się od https:// (http:// tylko dla localhost) i nie może zawierać danych logowania, parametrów ani kotwicy.',
+	'MINOS_ERROR_KEY_RELAYED'    => 'Nie zmieniono klucza: pod obecnym kluczem wysłano do bramy tekst za zgodą forum, a jego wycofanie nie zostało jeszcze potwierdzone. Klucz wycofuje tylko własne zgłoszenia. Najpierw wyłącz zgodę, poczekaj, aż brama potwierdzi wycofanie (powiadomienie o oczekujących wycofaniach zniknie), i dopiero wtedy zmień klucz.',
 	'MINOS_ERROR_API_KEY'        => 'Klucz API ma postać wgb2b_… (litery, cyfry, „_” i „-”).',
 	'MINOS_ERROR_WEBHOOK_SECRET' => 'Sekret webhooka to od 16 do 255 widocznych znaków ASCII, bez spacji.',
 	'MINOS_ERROR_CHOICE'         => 'Wybrano nieznaną wartość jednego z ustawień.',

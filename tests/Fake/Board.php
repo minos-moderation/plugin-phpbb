@@ -8,11 +8,16 @@ use minos\moderation\event\deferred_verdicts;
 use minos\moderation\event\listener;
 use minos\moderation\migrations\install_schema;
 use minos\moderation\migrations\queue_notice;
+use minos\moderation\migrations\report_queue;
 use minos\moderation\migrations\support_signal;
 use minos\moderation\migrations\verdict_times;
 use minos\moderation\platform\forum;
 use minos\moderation\service\pending_store;
+use minos\moderation\event\decisions;
 use minos\moderation\service\receiver;
+use minos\moderation\service\report_sender;
+use minos\moderation\service\report_store;
+use minos\moderation\service\reporter;
 use minos\moderation\service\settings;
 use minos\moderation\service\submitter;
 use minos\moderation\service\transport_interface;
@@ -126,6 +131,18 @@ class Board
 	/** @var listener */
 	public $listener;
 
+	/** @var report_store The queues of wrong-verdict reports and withdrawals. */
+	public $report_queue;
+
+	/** @var report_sender */
+	public $report_sender;
+
+	/** @var reporter */
+	public $reporter;
+
+	/** @var decisions A moderator's decisions (R1). */
+	public $decisions;
+
 	/** @var int */
 	protected $next_topic = 100;
 
@@ -170,6 +187,11 @@ class Board
 		$board->applier = new verdict_applier($board->settings, $board->store, $board->forum, $board->db);
 		$board->submitter = new submitter($board->settings, $board->store, $board->forum, $board->transport, $board->applier);
 		$board->receiver = new receiver($board->settings, $board->store, $board->applier);
+		$board->report_queue = new report_store($board->db, self::PREFIX . 'minos_reports', self::PREFIX . 'minos_withdrawals');
+		$board->report_sender = new report_sender($board->settings, $board->report_queue, $board->transport, $board->forum);
+		$board->reporter = new reporter($board->settings, $board->store, $board->report_queue, $board->forum, $board->db);
+		$board->decisions = new decisions($board->settings, $board->reporter, $board->forum, $board->auth, $board->user);
+		$board->hook_decisions();
 		$board->deferred = new deferred_verdicts($board->applier, $board->forum);
 		$board->dispatcher = new RecordingDispatcher();
 		$board->listener = new listener($board->settings, $board->store, $board->forum, $board->submitter, $board->auth, $board->language, $board->user, $board->applier);
@@ -186,6 +208,20 @@ class Board
 			$board->listener->$method($event);
 		};
 		return $board;
+	}
+
+	/**
+	 * phpBB's dispatcher runs the decisions listener at `core.set_post_visibility_after`, from
+	 * inside `content_visibility::set_post_visibility()`: every change, the extension's own
+	 * included, reaches it.
+	 *
+	 * @return void
+	 */
+	protected function hook_decisions()
+	{
+		$this->visibility->on_after = function (\phpbb\event\data $event) {
+			$this->decisions->visibility_changed($event);
+		};
 	}
 
 	/**
@@ -381,7 +417,7 @@ class Board
 	 */
 	public function sweeper()
 	{
-		$sweeper = new sweeper($this->config, $this->settings, $this->store, $this->submitter, $this->applier, $this->forum);
+		$sweeper = new sweeper($this->config, $this->settings, $this->store, $this->submitter, $this->applier, $this->forum, $this->report_queue, $this->report_sender);
 		$sweeper->set_name('cron.task.minos.moderation.sweeper');
 		return $sweeper;
 	}
@@ -612,7 +648,7 @@ class Board
 				$this->db->pdo->exec('CREATE INDEX ' . $table . '_' . $name . ' ON ' . $table . ' (' . implode(', ', (array) $key[1]) . ')');
 			}
 		}
-		foreach (array(verdict_times::class, queue_notice::class, support_signal::class) as $class)
+		foreach (array(verdict_times::class, queue_notice::class, support_signal::class, report_queue::class) as $class)
 		{
 			$later = new $class(new \phpbb\config\config(), $this->db, null, './', 'php', self::PREFIX);
 			$changes = $later->update_schema();
@@ -621,6 +657,14 @@ class Board
 				foreach ($columns as $name => $definition)
 				{
 					$this->db->pdo->exec('ALTER TABLE ' . $table . ' ADD COLUMN ' . self::column($name, $definition));
+				}
+			}
+			foreach (isset($changes['add_tables']) ? $changes['add_tables'] : array() as $table => $schema)
+			{
+				$this->db->pdo->exec(self::create_table($table, $schema));
+				foreach ($schema['KEYS'] as $name => $key)
+				{
+					$this->db->pdo->exec('CREATE INDEX ' . $table . '_' . $name . ' ON ' . $table . ' (' . implode(', ', (array) $key[1]) . ')');
 				}
 			}
 			foreach (isset($changes['add_index']) ? $changes['add_index'] : array() as $table => $indexes)
@@ -661,6 +705,11 @@ class Board
 	public static function column($name, array $definition)
 	{
 		list($type, $default) = $definition;
+		if (isset($definition[2]) && $definition[2] === 'auto_increment')
+		{
+			// An alias of SQLite's row id (with the table's one-column primary key).
+			return $name . ' INTEGER';
+		}
 		$sql_type = preg_match('/^(VCHAR|MTEXT)/', $type) ? 'TEXT' : 'INTEGER';
 		return $name . ' ' . $sql_type . ' NOT NULL DEFAULT ' . (is_int($default) ? $default : "'" . $default . "'");
 	}
@@ -675,6 +724,10 @@ class Board
 		$this->applier = new verdict_applier($this->settings, $this->store, $this->forum, $this->db);
 		$this->submitter = new submitter($this->settings, $this->store, $this->forum, $this->transport, $this->applier);
 		$this->receiver = new receiver($this->settings, $this->store, $this->applier);
+		$this->report_sender = new report_sender($this->settings, $this->report_queue, $this->transport, $this->forum);
+		$this->reporter = new reporter($this->settings, $this->store, $this->report_queue, $this->forum, $this->db);
+		$this->decisions = new decisions($this->settings, $this->reporter, $this->forum, $this->auth, $this->user);
+		$this->hook_decisions();
 		$this->deferred = new deferred_verdicts($this->applier, $this->forum);
 		$this->listener = new listener($this->settings, $this->store, $this->forum, $this->submitter, $this->auth, $this->language, $this->user, $this->applier);
 	}

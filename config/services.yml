@@ -1,5 +1,7 @@
 parameters:
     minos.moderation.tables.pending: '%core.table_prefix%minos_pending'
+    minos.moderation.tables.reports: '%core.table_prefix%minos_reports'
+    minos.moderation.tables.withdrawals: '%core.table_prefix%minos_withdrawals'
 
 services:
     minos.moderation.settings:
@@ -13,6 +15,13 @@ services:
         arguments:
             - '@dbal.conn'
             - '%minos.moderation.tables.pending%'
+
+    minos.moderation.report_store:
+        class: minos\moderation\service\report_store
+        arguments:
+            - '@dbal.conn'
+            - '%minos.moderation.tables.reports%'
+            - '%minos.moderation.tables.withdrawals%'
 
     minos.moderation.forum:
         class: minos\moderation\platform\forum
@@ -55,6 +64,34 @@ services:
             - '@minos.moderation.forum'
             - '@minos.moderation.transport'
             - '@minos.moderation.applier'
+
+    minos.moderation.report_sender:
+        class: minos\moderation\service\report_sender
+        arguments:
+            - '@minos.moderation.settings'
+            - '@minos.moderation.report_store'
+            - '@minos.moderation.transport'
+            - '@minos.moderation.forum'
+
+    minos.moderation.reporter:
+        class: minos\moderation\service\reporter
+        arguments:
+            - '@minos.moderation.settings'
+            - '@minos.moderation.store'
+            - '@minos.moderation.report_store'
+            - '@minos.moderation.forum'
+            - '@dbal.conn'
+
+    minos.moderation.decisions:
+        class: minos\moderation\event\decisions
+        arguments:
+            - '@minos.moderation.settings'
+            - '@minos.moderation.reporter'
+            - '@minos.moderation.forum'
+            - '@auth'
+            - '@user'
+        tags:
+            - { name: event.listener }
 
     minos.moderation.receiver:
         class: minos\moderation\service\receiver
@@ -114,6 +151,8 @@ services:
             - '@minos.moderation.settings'
             - '@minos.moderation.store'
             - '@minos.moderation.forum'
+            - '@minos.moderation.reporter'
+            - '@minos.moderation.report_store'
             - '@request'
             - '@template'
             - '@language'
@@ -132,6 +171,8 @@ services:
             - '@minos.moderation.submitter'
             - '@minos.moderation.applier'
             - '@minos.moderation.forum'
+            - '@minos.moderation.report_store'
+            - '@minos.moderation.report_sender'
         calls:
             - [set_name, [cron.task.minos.moderation.sweeper]]
         tags:

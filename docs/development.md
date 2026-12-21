@@ -10,7 +10,7 @@ The repository root is the extension root: phpBB loads it from `ext/minos/modera
 
 | Path | What |
 |---|---|
-| `ext.php` | Refuses to be enabled without phpBB 3.3, PHP 7.4, cURL or the bundled client. |
+| `ext.php` | Refuses to be enabled without phpBB 3.3, PHP 7.4, cURL or the bundled client; attempts the withdrawal of everything once before disabling and before deleting the data (R7). |
 | `client_loader.php` | Loads `Minos\Client` from the bundled `vendor/` (see "Composer"). |
 | `config/services.yml`, `config/routing.yml` | The services; the `POST /minos/webhook` route. |
 | `event/webhook_access.php` | `POST` to `app.php/minos/webhook` only: past a disabled or overloaded board (`core.user_setup`). |
@@ -21,12 +21,15 @@ The repository root is the extension root: phpBB loads it from `ext/minos/modera
 | `event/deferred_verdicts.php` | Applies what the webhook recorded, on `kernel.terminate`, after the answer. |
 | `service/verdict_applier.php` | Verdict + settings → publish / publish masked / hold / soft-delete. |
 | `service/pending_store.php` | The `minos_pending` table and its state machine. |
+| `event/decisions.php` | A moderator's decision against a verdict the extension holds (`core.set_post_visibility_after`, `core.disapprove_posts_after`): R1. |
+| `service/reporter.php`, `service/report_store.php` | A decision becomes a report in the durable queue (`minos_reports`), once; the withdrawal queue (`minos_withdrawals`): R2, R3, R5, R6. |
+| `service/report_sender.php` | `POST /api/v1/b2b/zgloszenia` and `.../zgloszenia/wycofanie` and every class of answer: R3, R4, R6. |
 | `service/settings.php` | The settings, read defensively (an unknown value never publishes). |
 | `platform/forum.php` | Every phpBB operation on posts: the one class to check when phpBB changes. |
 | `cron/sweeper.php` | Every 5 minutes: time-outs, retries, leftovers, pruning. |
 | `acp/`, `controller/acp.php`, `adm/style/` | The ACP page. |
 | `styles/all/template/event/` | The MCP note above a queued post. |
-| `migrations/` | The table; the settings and the ACP module; the gateway's pause (`gateway_pause`, `shared_pause`); the user groups (`user_groups`); the time a verdict arrived (`verdict_times`); the moderators told once (`queue_notice`); the refused signatures (`signature_trace`); an earlier revision's `wsparcie` signalled once (`support_signal`). |
+| `migrations/` | The table; the settings and the ACP module; the gateway's pause (`gateway_pause`, `shared_pause`); the user groups (`user_groups`); the time a verdict arrived (`verdict_times`); the moderators told once (`queue_notice`); the refused signatures (`signature_trace`); an earlier revision's `wsparcie` signalled once (`support_signal`); what a report needs of a verdict, the report and withdrawal queues and the consent setting, off (`report_queue`). |
 | `language/pl/`, `language/en/` | Polish texts, identical in both (see "Language"). |
 | `bin/build-zip.sh`, `bin/package.php` | The installable package: the script installs the client from the lock, the packer decides what ships. |
 | `bin/phpbb-text-fixtures.php`, `tests/fixtures/phpbb-3.3/` | What phpBB's real text formatter makes of a corpus (see "Text fixtures"); never shipped. |
@@ -79,7 +82,7 @@ decision).
 - **Fail-closed is the default** (as in the WordPress and MyBB plugins): an unassessed post
   waits for a human. An unrecognised stored value reads as fail-closed too.
 - **Switched off, the extension does nothing**: the webhook answers `404` before reading
-  anything, nothing is sent, and the cron task only forgets finished rows after 30 days
+  anything, nothing is sent, and the cron task only forgets finished rows after 30 days and sends the withdrawals of consent still queued (R6, the exception F3 makes in the pending 0.3.0)
   (`sweeper::sweep` prunes before it checks the switch; A8 holds whatever the switch, as in
   the WordPress and MyBB plugins, review C-3). Held posts wait for moderators.
   Switched on again in the ACP, every row still waiting (`queued`, `pending`) becomes a new
@@ -357,6 +360,89 @@ decision).
   language has no file of the extension; the extension speaks Polish, and identical files
   mean nobody sees raw keys. `tests/Repo/LanguageTest.php` keeps them identical.
 
+## Reports of wrong verdicts and the consent (R1-R7)
+
+The rules are client-php's pending 0.3.0 (`docs/plugin-behaviour.md`, "Reporting a wrong
+verdict, and withdrawing consent"); this is how phpBB carries them out.
+
+- **What a moderator decided is read where phpBB changes visibility.** Every approval,
+  restoration and soft deletion - the MCP queue (`mcp_queue::approve_posts()`, topics too), the
+  posting form's and the MCP's soft delete, the restoration of a post or topic - goes through
+  `content_visibility::set_post_visibility()`, which triggers `core.set_post_visibility_after`
+  with the acting `user_id`. `event/decisions.php` listens there: the extension's own changes
+  (`forum::set_visibility`) carry `ANONYMOUS`, so its failure mode and its late verdicts are never
+  mistaken for a moderator's; the acting user must be the request's user and hold `m_approve`
+  (to make visible) or `m_softdelete`/`m_delete` (to hide) on the forum, and must not be the
+  post's author (an author's own deletion is no moderation decision). A disapproval deletes the
+  post (`core.disapprove_posts_after`, `post_info`): it is a decision to `zablokowane` for a held
+  `ocenzurowane` verdict. What phpBB's events cannot tell: why a moderator soft-deleted
+  (spam in the topic, a rule unrelated to the verdict): every moderator's soft delete of a post the
+  gateway let through is read as "hide", and the README says so.
+- **The verdict is kept** to be reported later: `pending_store::record_verdict` stores the
+  `wersja` and `mark_sending` the profile the post was assessed on (migration `report_queue`),
+  next to the verdict, the categories and `sent_md5` the row already had. They live as long as the
+  row (30 days after the post was settled, A8): a decision after that finds no verdict and is no
+  report. Only a row with a verdict of the gateway counts: `bezpieczne`, `ocenzurowane`,
+  `zablokowane`, with a text sent; a `timeout`, `refused`, `nieocenione` or unsent row is not a
+  verdict. The beginning of a longer post (`truncated`) is a verdict only as a block (S4a).
+- **One report per decision.** `pending_store::set_decided` stores the label the moderator
+  gave (`decided`) by a conditional `UPDATE`, in the transaction that queues the report
+  (`reporter::decided`): the same label again - the event repeated - changes no row and queues
+  nothing; going back to the gateway's own label is recorded but is no report (the gateway
+  refuses it, `brak_roznicy`); deciding against it again is a new decision and a new report. A
+  new revision (an edit) forgets the decision, with the verdict.
+- **The consent** (`settings::consent`, `config` `minos_moderation_consent`) is off on a fresh
+  install and on an upgrade (the migration adds it as `0`), and only the ACP form sets it. The
+  text is stored in the queued report only when the consent is on and the post's text now is the
+  text sent for the verdict (`md5` equals `sent_md5`, A1); the sender reads the consent AGAIN when
+  it sends (R3): a report queued under a consent withdrawn since goes without text, and the
+  stored text is dropped. A report that was counted loses its text at once.
+- **Sending** is `cron/sweeper.php` through `service/report_sender.php`, in the order: forget
+  (A8), withdrawals (whatever the switch, F3's exception), then reports (only switched on and
+  able to submit). The request bodies are exactly the contract's tables. The gateway's answers
+  are R4's; the shared pause of sending (`settings::record_pause`) is NOT started by a report's
+  answer: the contract gives reports and withdrawals pools of their own (`limit_zgloszen_klucza`,
+  `limit_wycofan_klucza`, which assessments never spend), so each report and withdrawal keeps its own
+  `retry_at` (`ponow_za_s`, else 60 s doubling to 1 h) and a run stops after the first answer that
+  asks to wait. A report left `sending` by a request that never came back is sent again after
+  `report_store::STALE_S`: counted twice is the safer error. The `Retry-After` header is not read
+  (the body carries the same number).
+- **Withdrawals** (`report_store::queue_withdrawal`) are rows, not flags: `all` when the ACP
+  switches the consent off, `id` for one item (`reporter::withdraw_one`; no ACP control calls it:
+  R6's "when a person asks" has no page here yet). Queuing deletes the text any waiting report
+  holds. The sender waits while a report that carries a text is in flight (`text_in_flight`) and,
+  when such a report is answered after a withdrawal that covers it was queued, queues the
+  withdrawal of its id again. A `4xx` other than `429` is logged, shown in the ACP and kept
+  queued, tried hourly.
+- **A key withdraws only its own reports.** A report sent with a text stores the SHA-256
+  fingerprint of the key it went under (`key_fp`, `settings::key_fingerprint()`; never the key),
+  and so does every withdrawal queued. `report_sender::send_withdrawals` sends a withdrawal only
+  under the key it was queued for (another key leaves it open and the ACP says so; such a row is not even selected by
+  `due_withdrawals`, so it never fills the batch); the ACP
+  refuses to replace a key while `report_store::texts_relayed_under()` holds - a text left under
+  it (`text_at`, set only when the text itself went) after its last confirmed `wszystkie` - unless
+  its open `wszystkie` was refused with `401` and the gateway's own JSON code `brak_klucza`
+  (`http_status` + `error_code`, `refused_at`: the FIRST `brak_klucza`, set once and never reset by a `503`, no answer, a `403` or a non-gateway `401` in between - `ReviewFixesTest::testTheFirstRefusalSurvivesAnyAnswerBetweenTwoRefusals`): a key the gateway does not know never confirms.
+  Nothing else releases it - not a `403` (`nie_ta_powierzchnia`), not a `401` that is not the
+  gateway's (HTML, a proxy, another code): fail closed - and a text that left under the key
+  after `refused_at` locks it again; after a key revoked and then restored the lock lasts until the report of that text is pruned (30 days), or until a withdrawal of everything queued AFTER that text is confirmed (consent off again, then confirmed; confirming the older open one does not release it). The reference is the EARLIEST `refused_at` of the open `wszystkie` rows of the key, whatever they answer now (`ReviewFixesTest::testASecondWithdrawalOfTheSameKeyRefusedLaterDoesNotReleaseTheLock`). The row stays visible (`MINOS_WITHDRAWAL_KEY_REVOKED` names
+  the gateway's operator; `MINOS_WITHDRAWAL_OTHER_KEY` asks for the previous key). So the sequence is: consent
+  off, the gateway confirms, then the new key. The consent is switched off only after its
+  withdrawal is queued (`queue_withdrawal` is one transaction with the deletion of the waiting
+  texts).
+- **A topic soft-deleted whole** (`core.set_post_visibility_after` with no post ids and
+  `ITEM_DELETED`) is reported only when exactly one post changed (`forum::posts_changed_by`):
+  phpBB hides the only post of a topic this way, and that is the decision about that post. A
+  topic of several posts would be one counted report per post for one decision (R1, R5): none.
+  A topic made visible whole, and a single post hidden, are reported.
+- **Uninstall** (R7): `ext::disable_step()` and `ext::purge_step()` queue `wszystkie: true` and
+  send it once (a 10 s limit) on the first step (`purge_step` even while a report with a text is in
+  flight: no later run exists; `disable_step` waits for it, the cron sends the rest), with phpBB's own services (`config`,
+  `config_text`, `dbal.conn`: the extension's are not in the container while it is disabled).
+  Whatever fails - no key, no table, no network - is swallowed: the uninstall never waits for
+  the network; a withdrawal left behind dies with the table when the data is deleted, which the
+  README tells.
+
 ## The shared rules
 
 The rules every Minos plugin shares are client-php's `docs/plugin-behaviour.md`; the
@@ -364,7 +450,7 @@ entries above say how this extension carries them out. This table maps every ide
 to the code and the tests that implement it, to an `odstępstwo` with the issue that closes
 it, or to an optional rule left out. It follows the rules as client-php's tag `v0.2.1`
 states them, F10 and the 2026-11-05 wording (F7, S1, S2, S3, A7, D1) included; the lock is
-at that tag. The rows marked "0.3.0 (pending)" (`F11`) follow the rules of client-php's
+at that tag. The rows marked "0.3.0 (pending)" (`F11`, `R1`-`R7`) follow the rules of client-php's
 pending 0.3.0 (minos-moderation/client-php#21 and #23), not those of `v0.2.1`; the lock moves
 to that tag in a pull request of its own after the owner has tagged it.
 
@@ -372,7 +458,7 @@ to that tag in a pull request of its own after the owner has tagged it.
 |---|---|---|
 | `F1` | fail-closed by default | `settings::fail_mode` (`fail-closed` the default; any unknown stored value reads as fail-closed); `ExtensionTest::testANewInstallationStartsOffWithTheDocumentedDefaults`, `testAnUnrecognisedStoredValueNeverPublishesByItself`, `WebhookTest::testUnassessedFollowsTheFailureMode` |
 | `F2` | a time-out of at least 20 minutes | `settings::timeout_seconds` (20 to 1440 minutes, a lower stored value reads as 20), counted from the `202`; `ExtensionTest::testTheTimeoutIsNeverUnderTwentyMinutes`, `SweeperTest::testTheWaitForAVerdictCountsFromTheGatewaysAcceptance` |
-| `F3` | switched off: 404, and nothing happens | `receiver::receive` (404 before reading anything), `listener` (nothing held or sent), `sweeper::sweep` (no apply, time-out or retry; only the 30-day pruning of A8, which holds whatever the switch); `WebhookTest::testSwitchedOffTheWebhookAnswers404AndRecordsNothing`, `ListenerTest::testSwitchedOffAnEditOfAWaitingPostIsNotSent`, `SweeperTest::testSwitchedOffTheTaskOnlyForgetsAndHeldPostsWaitForAModerator` |
+| `F3` | switched off: 404, and nothing happens | `receiver::receive` (404 before reading anything), `listener` (nothing held or sent), `sweeper::sweep` (no apply, time-out, retry or report; only the 30-day pruning of A8, which holds whatever the switch, and, as the pending 0.3.0's F3 excepts, the withdrawals of R6); `WebhookTest::testSwitchedOffTheWebhookAnswers404AndRecordsNothing`, `ListenerTest::testSwitchedOffAnEditOfAWaitingPostIsNotSent`, `SweeperTest::testSwitchedOffTheTaskOnlyForgetsAndHeldPostsWaitForAModerator` |
 | `F4` | 401 without a usable secret | `settings::valid_secret` (16-255 visible ASCII characters) before `Signature::check` in `receiver::receive`; `WebhookTest::testWithoutAUsableStoredSecretEveryDeliveryIsRefused` |
 | `F5a` | retry 429, 5xx, 408, network failures and a 2xx that accepts nothing; only `202` accepts | `submitter` ("Only `202` accepts" and the shared pause above); `SubmitterTest::testOnlyA202AcceptsAnyOther2xxIsRetriedWithAPause`, `testA408IsANetworkFailureRetriedWithAPause`, `testA202AcceptsTheItemsItNamesAndTheRestIsRetried`, `MockGatewayTest::testOnlyTheMocksAcceptanceAcceptsAPostOverHttp` |
 | `F5b` | any other 4xx is a configuration error | `submitter` (the failure mode, the error log with the code only); `SubmitterTest::testAConfigurationRefusalAppliesTheFailureModeAndRecordsOnlyTheCode`, `testARedirectIsAConfigurationError` |
@@ -405,9 +491,19 @@ to that tag in a pull request of its own after the owner has tagged it.
 | `A6` | a late verdict also applies to a post the failure mode held | `pending_store::record_verdict` (a `held` row whose verdict is `timeout`), applied as in time; `LateVerdictTest::testALateVerdictForAPostHeldByTheFailClosedModeIsApplied`, `testALateVerdictForAHeldPostAModeratorApprovedIsIgnored` |
 | `A7` | `wsparcie`: an active signal in the moderators' queue, whatever the verdict | An active signal in the MCP: a held post stays in the approval queue, marked "potrzebne wsparcie", with the queue e-mail; a published post gets a report in "Reported posts" (by the guest, reason "other"), also after a person's decision and for the text before an edit, with a note saying so; `LOG_MINOS_SUPPORT` beside each. Never deleted, rejected or hidden automatically; `SupportAfterDecisionTest`, `WebhookTest`, `LateVerdictTest` |
 | `A8` | the plugin's own data (the original, the verdicts) is kept 30 days; the platform's records follow the forum's rules | `sweeper::RETENTION_S`, `pending_store::prune`, also while switched off; the moderator log and phpBB's reports stay under the forum's rules (README, "Zadanie cron"); `SweeperTest::testFinishedRowsAreForgottenAfterThirtyDaysAndWaitingOnesAreNot`, `testSwitchedOffFinishedRowsAreStillForgottenAfterThirtyDays` |
+| `R1` | 0.3.0 (pending): a moderator's decision against a verdict is reported; nothing else is | `event\decisions` (`core.set_post_visibility_after`, `core.disapprove_posts_after`; user, permission, author), `reporter::decided` (the verdict rows that count; `truncated`); `ReportDecisionTest::testAModeratorRestoringABlockedPostReportsItOnce`, `testHidingAPublishedPostTheGatewayLetThroughIsAReportToBlocked`, `testNothingIsReportedForAPostWithoutAVerdict`, `testThePluginsOwnDecisionsAreNeverReported`, `testTheGuestsOwnChangeIsNeverAModeratorsEvenInTheGuestsRequest`, `testAPersonWhoIsNotAModeratorIsNotReported`, `testAnAuthorDeletingTheirOwnPostIsNotAModerationDecision`, `testADecisionThatAgreesWithTheGatewayIsNoReport`, `testSwitchedOffNoDecisionIsTakenUp`. a whole topic of several posts soft-deleted is no report, a single-post topic is (`ReviewFixesTest::testAWholeTopicSoftDeletedIsNoReportPerPost`, `testASinglePostTopicHiddenByAModeratorIsAReport`). odstępstwo (what phpBB cannot tell): a moderator's soft delete for a reason unrelated to the verdict is read as "hide"; a held `ocenzurowane` post a moderator approves is no report (R1 lists only the block and the hide) |
+| `R2` | 0.3.0 (pending): the report carries the id as sent, `wersja`, the two labels, the profile | `pending_store::record_verdict` (`wersja`), `mark_sending` (`sent_profile`), `reporter::decided` (first sorted category), `report_sender::send_report`; `ReportDecisionTest::testTheProfileIsTheOneThePostWasAssessedOn`, `testTheItemIdIsTheRevisionTheVerdictWasGivenFor`, `ReportSenderTest::testTheRequestIsExactlyTheContractsTableWithoutTheConsent`, `testAVerdictWithoutAWersjaOrACategoryGoesWithNulls` |
+| `R3` | 0.3.0 (pending): the text only behind a consent that is off by default, read when the report is sent | `settings::consent`, migration `report_queue` (`0`), `controller\acp`, `reporter::assessed_text` (A1 digest), `report_sender::send_report`; `ReportDecisionTest::testTheConsentIsOffOnAFreshInstallAndAnUpgrade`, `testTheTextIsKeptOnlyWithTheConsentAndOnlyAsAssessed`, `testATextChangedSinceTheAssessmentIsNeverKept`, `ReportSenderTest::testWithTheConsentTheTextThatWasAssessedGoesWithZgoda`, `testTheConsentIsReadWhenTheReportIsSentNotWhenItWasQueued`, `testATextThatIsNotTheOneAssessedNeverGoes`, `AcpControllerTest::testTheConsentIsOffByDefaultAndTheFormExplainsWhatLeavesTheForum` |
+| `R4` | 0.3.0 (pending): `200` is final; `wylaczone` no error; `odrzucone` told; `502`/`429`/`503`/other `5xx`/time-out resent; other `4xx` never | `report_sender::send_report`, `settings::record_text_lost`; `ReportSenderTest::test200IsFinalAndNoOutcomeButOdrzuconeIsAnError`, `testARefusedTextIsToldToTheAdministratorAndNeverSentAgain`, `testAnAnswerThatDidNotCountTheReportKeepsItForTheSameRequestAfterPonowZaS`, `testWithoutPonowZaSThePauseStartsAtAMinuteDoublesAndStopsAtAnHour`, `testNoAnswerAtAllKeepsTheReportToo`, `testARunStopsAtTheFirstAnswerThatAsksToWait`, `testAnyOther4xxIsAConfigurationErrorLoggedByItsCodeAndNeverResent`, `testSwitchedOffAWaitingReportIsKeptNotSent`, `testAFailingReportNeverStopsTheOthers` |
+| `R5` | 0.3.0 (pending): one report per moderator decision; a retry is not a second | `pending_store::set_decided` in the queuing transaction (`reporter::decided`); `ReportDecisionTest::testOneReportPerDecisionAndAReversalIsANewDecision`, `testARetryOfAReportIsNotASecondOne`, `testAnEditStartsAFreshDecisionForTheNewRevision` |
+| `R6` | 0.3.0 (pending): a withdrawal is kept and sent again until a `200`, also with the plugin off, over a restart, a failing row and a report in flight | `report_store` (`minos_withdrawals`), `reporter::withdraw_all`, `controller\acp` (consent off), `sweeper::sweep` (before the switch), `report_sender::send_withdrawals`; `WithdrawalTest` (every test). A withdrawal goes only under its own key (`ReviewFixesTest`: the key, the fingerprint, the refused key change, the consent switched off after its withdrawal). No ACP control withdraws one id (`withdraw_one` is the service only): odstępstwo for "when a person asks", nothing in phpBB asks. odstępstwo (what R6 cannot keep): `report_store::drop_undeliverable` forgets, after counting them in the error log (`LOG_MINOS_WITHDRAWALS_DROPPED`: count and scope only), the one kind of open withdrawal that can never be delivered - one of either scope that the gateway refused as an unknown key (`401` `brak_klucza`) once 30 days old. Known limit (no machinery for it): the first such withdrawal is forgotten 30 days after it was queued, possibly before the report of a later text is pruned, and then the later withdrawal alone releases the key lock. Every other open withdrawal stays queued, a withdrawal for another key included: the reports that would say whether that key relayed a text are forgotten after 30 days, and a text may leave between the consent being read and the report being marked, so nothing authorises deleting it (`ReviewFixesTest::testAWithdrawalForAnotherKeyThatMayStillBeGoodIsNeverForgotten`, `testATextRelayedMoreThanThirtyDaysBeforeIsStillWithdrawnAfterAKeyChange`, `testAWithdrawalQueuedWhileATextWasLeavingIsNeverForgottenEither`, `testARevokedKeysWithdrawalIsForgottenAfterThirtyDaysNotBefore`, `testAWithdrawalOfOneItemRefusedAsAnUnknownKeyIsForgottenAfterThirtyDays`) |
+| `R7` | 0.3.0 (pending): everything is withdrawn before the key is revoked or the data deleted | `ext::disable_step`, `ext::purge_step` (once, never blocking), README; `WithdrawalTest::testUninstallingWithdrawsEverythingOnceAndNeverBlocksOnTheNetwork`, `testDisablingTheExtensionAttemptsTheWithdrawalToo`, `testWithoutAKeyOrATableTheUninstallJustGoesOn`. A withdrawal that could not be sent dies with the table: the README says what that leaves at the review |
 | `P1` | the archive carries no lock file, tests or mock, and pins the client | `bin/package.php`, `.github/scripts/check-release-archive.sh`; the lock at the tag `v0.2.1`; `PackageTest::testNoLockNoDependencyManifestNoTestsNoMock`, `testThePackageVerifiesTheGatewaysSignatureWithoutComposer` |
 | `D1` | this file is the one source; `CLAUDE.md` points at it, `docs/development.md` maps it | `CLAUDE.md` (one line), this table; `tests/Repo/ClaudeRulesTest.php` |
 | `D2` | shared compliance scenarios in `scenarios/` | odstępstwo: client-php has no scenarios yet (v0.2.1 ships none; minos-moderation/minos#44, step 5) |
+
+`A8` also holds for the report queue: a report, text included, is forgotten 30 days after it was
+queued (`report_store::prune`, `ReportSenderTest::testAWaitingReportIsForgottenWithItsTextAfterThirtyDays`).
 
 ```bash
 composer install
@@ -434,6 +530,7 @@ in phpBB 3.3 with the same parameters; a new one belongs in the API list below.
 | `tests/Posting` | Which posts are held (every post covered; one without text to assess - each F7 fixture of the real formatter, and a text of marks without a base letter (U+034F, U+FE0F, U+0301 with U+20DD), in both modes - the failure mode at once and no request; an address a reader sees sent with its link; an image's or a video's address neither counted in `links` nor in `link_domains`, a linked image counted as its link, a text that is not XML counting every link; an image's title beside text only; only members of the chosen groups - a pending request to join, a guest, a damaged or stale value); edits; the MCP queue mark. |
 | `tests/Cron` | Time-outs in both modes, retries, leftovers, pruning (also switched off, which does nothing else), the interval; a run that stops after the first answer asking to wait (`503`, `429`, no answer) and sends the rest after the pause. |
 | `tests/Acp` | `VerdictStatsTest`: posted, delivered through the webhook, read on the page - P50/P95 by nearest rank and the counts of the last 7 days, the wait from the 202 to the delivery, an edit forgetting it, no gateway request. Saving, validation (a group the board has not), the group list, the key and secret never shown, the webhook URL without a session id, the gateway's pause with its hour (never the key or a body), what is missing (on the page and, `AcpNoticeTest`, on every ACP page), switching on again re-sending what waited. |
+| `tests/Report` | `ReportDecisionTest`: R1 (a moderator's restore, hide and disapproval; never a post without a verdict, the extension's own decisions - also in the guest's request -, a non-moderator, an author, the gateway's own label, a switched-off plugin), R2 (the row's fields), R5 (an event repeated, a reversal, a retry), R3's default and the stored text. `ReportSenderTest`: the request's exact shape, the consent read when sent, every answer of R4, the backoff, the run that stops, the 30 days, a failing row. `ReviewFixesTest`: the review's findings (a withdrawal under another key, the key change refused, a topic soft-deleted whole, the consent off only after its withdrawal, a failing prune, an uninstall with a text in flight, no raw markup in the consent text). `WithdrawalTest`: the consent form, R6 (retries on every answer, a `4xx` that stays, switched off, a restart, a failing row, a report in flight) and R7 (`ext::purge_step`). Only fakes: the recording transport and the board; the vendored 0.2.1 mock has no report routes. |
 | `tests/Extension` | phpBB's metadata rules, the migration defaults, the 20-minute floor, the service wiring against the constructors, the route, the bundled client's location. `PackageTest`: packs from the repository's vendor/ and checks every entry, the shipped composer.json, and the unpacked package verifying the signature vector without Composer. |
 | `tests/EndToEnd` | The mock gateway of `client-php` (as Composer installs it) and its worker as real processes; the forum stand-in (`forum_router.php`) serves the real webhook controller over the same SQLite board; `foreign_router.php` answers at the gateway's address as something else would (a 200 naming every item, a 408), which is retried until the mock's 202. A7 after a person's decision over HTTP: a post approved, or edited, before its `[minos:blokuj] [minos:kategoria=samookaleczenie] [minos:dwa-razy]` verdict - delivered twice, one report each, the approval and the new text's own verdict standing; none without `wsparcie`. |
 | `tests/functional` | Not in `vendor/bin/phpunit`: the extension's package on a live phpBB 3.3 board with phpBB's own harness and the mock gateway (see "The live board"). |
@@ -703,6 +800,20 @@ Checked on 2026-09-30 against phpBB's own source, branch `3.3.x` at commit `6c75
   `f_report`. `cron.php` and the cron route (`app.php/cron/<task>`, run on `kernel.terminate`
   by `cron_runner_listener`) run as the request's user, after `session_begin()`;
   `bin/phpbbcli.php` sets only `$user->data['user_id'] = ANONYMOUS`;
+- a moderator's decision (checked 2026-12-20 on `6c75df1`): `content_visibility::set_post_visibility($visibility,
+  $post_id, $topic_id, $forum_id, $user_id, $time, $reason, $is_starter, $is_latest)` triggers
+  `core.set_post_visibility_after` (since 3.1.10-RC1; `visibility`, `post_id` (array), `topic_id`,
+  `forum_id`, `user_id`, `time`, `reason`, `is_starter`, `is_latest`, `data`) and is the only path
+  of `mcp_queue::approve_posts()`/`approve_topics()` (`ITEM_APPROVED`, as `$user->data['user_id']`),
+  `posting.php` restore (`:1242`), `delete_post()` and `mcp_main` soft delete (`ITEM_DELETED`,
+  `functions_posting.php:1388`, `mcp_main.php:1212`); `mcp_queue::disapprove_posts()` deletes the posts
+  and triggers `core.disapprove_posts_after` (since 3.1.4-RC1; `post_info` by post id, each with
+  `forum_id` and `poster_id`); `m_approve` is what phpBB itself requires for both queue actions,
+  `m_softdelete` / `m_delete` for deleting;
+- `extension\base::disable_step($old_state)` and `purge_step($old_state)`: called again and again
+  until they return `false`, with the state the last call returned (`false` before the first); phpBB
+  disables first when it purges; the container of a disabled extension has no service of its own, only
+  phpBB's (`config`, `config_text`, `dbal.conn`) and parameters (`core.table_prefix`);
 - `log_interface::add()` with the `mod` and `critical` modes; `language::lang()` returning a
   missing key as itself; `add_mod_info()` loading `info_acp_*` / `info_mcp_*` files;
 - `db\driver\driver_interface` (the members in the stub; nested transactions),

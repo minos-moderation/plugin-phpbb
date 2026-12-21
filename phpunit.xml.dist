@@ -15,6 +15,7 @@
             <directory>tests/Posting</directory>
             <directory>tests/Cron</directory>
             <directory>tests/Acp</directory>
+            <directory>tests/Report</directory>
             <directory>tests/Extension</directory>
         </testsuite>
         <testsuite name="end-to-end">

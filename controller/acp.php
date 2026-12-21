@@ -12,6 +12,8 @@ namespace minos\moderation\controller;
 
 use minos\moderation\platform\forum;
 use minos\moderation\service\pending_store;
+use minos\moderation\service\report_store;
+use minos\moderation\service\reporter;
 use minos\moderation\service\settings;
 use Symfony\Component\Routing\Generator\UrlGeneratorInterface;
 
@@ -51,6 +53,12 @@ class acp
 	/** @var forum */
 	protected $forum;
 
+	/** @var reporter */
+	protected $reporter;
+
+	/** @var report_store */
+	protected $reports;
+
 	/** @var \phpbb\request\request_interface */
 	protected $request;
 
@@ -79,6 +87,8 @@ class acp
 	 * @param settings                         $settings  The administrator's settings.
 	 * @param pending_store                    $store     The pending rows.
 	 * @param forum                            $forum     The board's user groups; the queue's notices.
+	 * @param reporter                         $reporter  Takes the consent back (R6).
+	 * @param report_store                     $reports   What waits to be sent.
 	 * @param \phpbb\request\request_interface $request   The form.
 	 * @param \phpbb\template\template         $template  The page.
 	 * @param \phpbb\language\language         $language  The texts.
@@ -88,13 +98,15 @@ class acp
 	 * @param string                           $root_path phpBB's root path.
 	 * @param string                           $php_ext   `php`.
 	 */
-	public function __construct(settings $settings, pending_store $store, forum $forum, \phpbb\request\request_interface $request,
+	public function __construct(settings $settings, pending_store $store, forum $forum, reporter $reporter, report_store $reports, \phpbb\request\request_interface $request,
 		\phpbb\template\template $template, \phpbb\language\language $language, \phpbb\log\log_interface $log,
 		\phpbb\user $user, \phpbb\controller\helper $helper, $root_path, $php_ext)
 	{
 		$this->settings = $settings;
 		$this->store = $store;
 		$this->forum = $forum;
+		$this->reporter = $reporter;
+		$this->reports = $reports;
 		$this->request = $request;
 		$this->template = $template;
 		$this->language = $language;
@@ -128,7 +140,25 @@ class acp
 			else
 			{
 				$was_enabled = $this->settings->enabled();
-				$errors = $this->settings->save($this->read_form(), array_column($groups, 'group_id'));
+				$had_consent = $this->settings->consent();
+				$form = $this->read_form();
+				$consent_off = ($had_consent && empty($form['consent']));
+				if ($consent_off)
+				{
+					// The consent is switched off only after its withdrawal is queued (below): a
+					// failure in between leaves it on, and the next save tries again.
+					unset($form['consent']);
+				}
+				if ($this->key_is_replaced($form['api_key']))
+				{
+					// Texts were relayed under this key and no withdrawal was confirmed under it:
+					// only this key can take them back at the review.
+					$errors = array('MINOS_ERROR_KEY_RELAYED');
+				}
+				else
+				{
+					$errors = $this->settings->save($form, array_column($groups, 'group_id'));
+				}
 				if (!$errors)
 				{
 					$saved = true;
@@ -141,6 +171,14 @@ class acp
 					{
 						// Switched off: what waits is the moderators' alone now.
 						$this->notify_waiting();
+					}
+					if ($consent_off)
+					{
+						// The consent is taken back: queued first (with the deletion of the text any
+						// waiting report holds), and kept and sent until the gateway confirms (R6);
+						// only then is it switched off.
+						$this->reporter->withdraw_all(time());
+						$this->settings->set_consent(false);
 					}
 					$this->log->add('admin', $this->user->data['user_id'], $this->user->ip, 'LOG_MINOS_SETTINGS_UPDATED');
 				}
@@ -156,6 +194,8 @@ class acp
 		$last_error = $this->settings->last_error();
 		$pause = $this->settings->pause(time());
 		$rejections = $this->settings->rejections();
+		$waiting_reports = $this->reports->waiting();
+		$text_lost = $this->settings->text_lost();
 		$counts = $this->store->counts() + array_fill_keys(pending_store::UNSETTLED, 0) + array(pending_store::HELD => 0);
 		$waiting = $counts[pending_store::QUEUED] + $counts[pending_store::PENDING] + $counts[pending_store::RECEIVED];
 		$stats = $this->store->verdict_stats(time() - self::STATS_DAYS * 86400);
@@ -181,6 +221,15 @@ class acp
 			'MINOS_LAST_ERROR'      => ($last_error !== null) ? self::escape($last_error['status'] . ' ' . $last_error['code']) : '',
 			'MINOS_LAST_ERROR_HELP' => ($last_error !== null) ? self::escape($this->error_help($last_error['code'])) : '',
 			'MINOS_LAST_ERROR_TIME' => ($last_error !== null) ? $this->user->format_date($last_error['time']) : '',
+			'S_MINOS_CONSENT'       => $this->settings->consent(),
+			'S_MINOS_TEXT_LOST'     => $text_lost > 0,
+			'MINOS_TEXT_LOST'       => ($text_lost > 0) ? self::escape($this->language->lang('MINOS_TEXT_LOST', $this->user->format_date($text_lost))) : '',
+			'S_MINOS_WITHDRAWAL_OTHER_KEY' => $this->reports->withdrawals_for_other_key($this->settings->key_fingerprint(), false) > 0,
+			'S_MINOS_WITHDRAWAL_KEY_REVOKED' => $this->reports->withdrawals_for_other_key($this->settings->key_fingerprint(), true) > 0,
+			'MINOS_WITHDRAWAL_KEY_REVOKED'   => self::escape($this->language->lang('MINOS_WITHDRAWAL_KEY_REVOKED')),
+			'MINOS_WITHDRAWAL_OTHER_KEY'   => self::escape($this->language->lang('MINOS_WITHDRAWAL_OTHER_KEY')),
+			'S_MINOS_REPORTS_WAIT'  => ($waiting_reports['reports'] + $waiting_reports['withdrawals']) > 0,
+			'MINOS_REPORTS_WAIT'    => self::escape($this->language->lang('MINOS_REPORTS_WAIT', $waiting_reports['reports'], $waiting_reports['withdrawals'])),
 			'S_MINOS_REJECTED'      => $rejections !== null,
 			'MINOS_REJECTED'        => ($rejections !== null) ? self::escape($this->language->lang('MINOS_SIGNATURE_REJECTED',
 				$rejections['count'], $this->user->format_date($rejections['time']),
@@ -269,7 +318,22 @@ class acp
 			'blocked'        => $this->request->variable('minos_blocked', ''),
 			'forums'         => $this->request->variable('minos_forums', array(0)),
 			'groups'         => $this->request->variable('minos_groups', array(0)),
+			'consent'        => $this->request->variable('minos_consent', 0),
 		);
+	}
+
+	/**
+	 * Whether a key is being replaced that texts were relayed under, with no confirmed
+	 * withdrawal of them yet.
+	 *
+	 * @param string $new_key The key the form carries ('' keeps the current one).
+	 * @return bool
+	 */
+	protected function key_is_replaced($new_key)
+	{
+		$current = $this->settings->key_fingerprint();
+		return $new_key !== '' && $current !== '' && !hash_equals($current, hash('sha256', $new_key))
+			&& $this->reports->texts_relayed_under($current);
 	}
 
 	/**

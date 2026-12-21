@@ -28,6 +28,20 @@
 <div class="errorbox"><p>{MINOS_PAUSE}</p></div>
 <!-- ENDIF -->
 
+<!-- IF S_MINOS_TEXT_LOST -->
+<div class="errorbox"><p>{MINOS_TEXT_LOST}</p></div>
+<!-- ENDIF -->
+
+<!-- IF S_MINOS_WITHDRAWAL_OTHER_KEY -->
+<div class="errorbox"><p>{MINOS_WITHDRAWAL_OTHER_KEY}</p></div>
+<!-- ENDIF -->
+<!-- IF S_MINOS_WITHDRAWAL_KEY_REVOKED -->
+<div class="errorbox"><p>{MINOS_WITHDRAWAL_KEY_REVOKED}</p></div>
+<!-- ENDIF -->
+<!-- IF S_MINOS_REPORTS_WAIT -->
+<div class="infobox"><p>{MINOS_REPORTS_WAIT}</p></div>
+<!-- ENDIF -->
+
 <!-- IF S_MINOS_REJECTED -->
 <div class="errorbox"><p>{MINOS_REJECTED}</p></div>
 <!-- ENDIF -->
@@ -107,6 +121,18 @@
 		<dd>
 			<select id="minos_groups" name="minos_groups[]" multiple="multiple" size="8"><!-- BEGIN minos_groups --><option value="{minos_groups.VALUE}"<!-- IF minos_groups.S_SELECTED --> selected="selected"<!-- ENDIF -->>{minos_groups.LABEL}</option><!-- END minos_groups --></select>
 			<!-- IF S_MINOS_ALL_GROUPS --><br /><span>{L_MINOS_ALL_GROUPS}</span><!-- ENDIF -->
+		</dd>
+	</dl>
+</fieldset>
+
+<fieldset>
+	<legend>{L_MINOS_CONSENT_LEGEND}</legend>
+	<p>{L_MINOS_CONSENT_INTRO}</p>
+	<dl>
+		<dt><label for="minos_consent">{L_MINOS_CONSENT}{L_COLON}</label><br /><span>{L_MINOS_CONSENT_EXPLAIN}</span></dt>
+		<dd>
+			<label><input type="radio" class="radio" id="minos_consent" name="minos_consent" value="1"<!-- IF S_MINOS_CONSENT --> checked="checked"<!-- ENDIF --> /> {L_YES}</label>
+			<label><input type="radio" class="radio" name="minos_consent" value="0"<!-- IF not S_MINOS_CONSENT --> checked="checked"<!-- ENDIF --> /> {L_NO}</label>
 		</dd>
 	</dl>
 </fieldset>

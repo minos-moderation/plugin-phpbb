@@ -118,9 +118,12 @@ class moderation_test extends \phpbb_functional_test_case
 		$this->assertSame('1', (string) $db->sql_fetchfield('ext_active'), 'enabled through the ACP\'s extension manager');
 		$db->sql_freeresult($result);
 		$this->assertTrue($this->tools()->sql_table_exists('phpbb_minos_pending'));
-		$this->assertSame(9, $this->count_rows(MIGRATIONS_TABLE, "migration_name LIKE '%minos%moderation%migrations%'"), 'every migration ran');
+		$this->assertTrue($this->tools()->sql_table_exists('phpbb_minos_reports'));
+		$this->assertTrue($this->tools()->sql_table_exists('phpbb_minos_withdrawals'));
+		$this->assertSame(10, $this->count_rows(MIGRATIONS_TABLE, "migration_name LIKE '%minos%moderation%migrations%'"), 'every migration ran');
 		$config = $this->config_rows();
 		$this->assertSame('0', $config['minos_moderation_enabled'][0], 'a fresh installation starts switched off');
+		$this->assertSame('0', $config['minos_moderation_consent'][0], 'and without the consent to send a text');
 		$this->assertSame('1', $config['minos_moderation_signature_rejected'][1], 'the trace is dynamic, out of the config cache');
 
 		$webhook = (string) $this->acp_page()->filter('fieldset input[readonly]')->attr('value');
@@ -436,6 +439,8 @@ class moderation_test extends \phpbb_functional_test_case
 		$this->delete_ext_data(self::EXT);
 
 		$this->assertFalse($this->tools()->sql_table_exists('phpbb_minos_pending'), 'the table is dropped');
+		$this->assertFalse($this->tools()->sql_table_exists('phpbb_minos_reports'), 'the report queue is dropped');
+		$this->assertFalse($this->tools()->sql_table_exists('phpbb_minos_withdrawals'), 'the withdrawal queue is dropped');
 		$this->assertSame(0, $this->count_rows(CONFIG_TABLE, "config_name LIKE 'minos\\_moderation\\_%'"), 'no setting left');
 		$this->assertSame(0, $this->count_rows(CONFIG_TEXT_TABLE, "config_name LIKE 'minos\\_moderation\\_%'"), 'neither the key nor the secret');
 		$this->assertSame(0, $this->count_rows(MODULES_TABLE, "module_langname LIKE 'ACP\\_MINOS\\_%'"), 'no ACP page');
