@@ -428,11 +428,12 @@ z wpisem znika wszystko, co rozszerzenie przechowuje o poście: werdykt bramy z 
 i sygnałem `wsparcie`, zamaskowany tekst od bramy, oryginał zamaskowanego postu, skróty
 (MD5) wysłanego i opublikowanego tekstu, kod błędu oraz stan i czasy oceny. Zgłoszenia błędnych werdyktów (też te z tekstem, który czekał na wysłanie) są usuwane 30 dni po utworzeniu, a
 potwierdzone wycofania — 30 dni po potwierdzeniu; niepotwierdzone wycofanie czeka dalej (próba co
-godzinę), a zapominane jest tylko wtedy, gdy nic już nie może zrobić: wycofanie wszystkiego, które
-brama odrzuciła jako nieznany klucz (`401` `brak_klucza`), po 30 dniach od zakolejkowania, oraz
-wycofanie dla innego klucza niż obecny, pod którym nigdy nie wysłano tekstu (niczego by nie
-cofnęło). Każde takie zapomnienie trafia do dziennika błędów jako sama liczba i zakres, bez klucza.
-Wycofanie dla innego klucza, który może być jeszcze dobry, zostaje, dopóki klucz nie wróci. Wpisy w dzienniku
+godzinę), a zapominane jest tylko wtedy, gdy nic już nie może zrobić: wycofanie (wszystkiego albo
+jednego postu), które brama odrzuciła jako nieznany klucz (`401` `brak_klucza`), po 30 dniach od
+zakolejkowania. Takie zapomnienie trafia do dziennika błędów jako sama liczba i zakres, bez klucza.
+Wycofanie dla innego klucza niż obecny zostaje zawsze, dopóki klucz nie wróci: zgłoszenia, z których
+dałoby się poznać, że pod kluczem wysłano tekst, są usuwane po 30 dniach, więc nie ma podstaw, żeby
+takie wycofanie uznać za zbędne (kosztuje jeden wiersz na klucz). Wpisy w dzienniku
 moderatorów phpBB (temat postu, decyzja rozszerzenia, sygnał `wsparcie`) i zgłoszenia
 rozszerzenia w panelu moderatora (z kopią postu, którą phpBB zachowuje przy każdym
 zgłoszeniu) zostają: to rejestry forum, przechowywane według zasad forum. Na forach o małym

@@ -159,8 +159,6 @@ final class ReviewFixesTest extends ReportCase
 		{
 			$this->board->report_queue->queue_withdrawal(report_store::ONE, 'phpbb:' . $i, time(), $old);
 		}
-		// Texts were relayed under key A (the rows would otherwise be forgotten, not starve).
-		$this->board->db->pdo->exec('UPDATE ' . Board::PREFIX . 'minos_withdrawals SET had_text = 1');
 		$this->board->configure(array(), array(settings::API_KEY => self::KEY_B));
 		$this->board->report_queue->queue_withdrawal(report_store::ONE, 'phpbb:999', time(), $this->board->settings->key_fingerprint());
 
@@ -176,7 +174,6 @@ final class ReviewFixesTest extends ReportCase
 		$now = time();
 		$old = hash('sha256', Board::KEY);
 		$this->board->report_queue->queue_withdrawal(report_store::ALL, '', $now - 90 * 86400, $old);
-		$this->board->db->pdo->exec('UPDATE ' . Board::PREFIX . 'minos_withdrawals SET had_text = 1');
 		$this->board->configure(array(), array(settings::API_KEY => self::KEY_B));
 
 		$this->cron($now);
@@ -185,19 +182,61 @@ final class ReviewFixesTest extends ReportCase
 		self::assertSame(array(), $this->board->log->of('LOG_MINOS_WITHDRAWALS_DROPPED'));
 	}
 
-	public function testAWithdrawalForAnotherKeyThatNeverHadATextIsForgottenAndOnlyCountedInTheLog(): void
+	public function testATextRelayedMoreThanThirtyDaysBeforeIsStillWithdrawnAfterAKeyChange(): void
 	{
-		$old = hash('sha256', Board::KEY);
-		$this->board->report_queue->queue_withdrawal(report_store::ALL, '', time(), $old);
+		$this->consent(true);
+		$id = $this->judged('zablokowane');
+		$this->asModerator();
+		$this->restore($id);
+		$now = time();
+		$this->cron($now);
+		self::assertArrayHasKey('tekst', $this->sentReports()[0]['body']);
+		// Forty days on the report is forgotten (A8); only then the consent goes off and the key
+		// changes behind the form's back.
+		$later = $now + 40 * 86400;
+		$this->cron($later);
+		self::assertSame(array(), $this->reports($id));
+		$this->board->reporter->withdraw_all($later);
+		$this->board->configure(array(), array(settings::API_KEY => self::KEY_B));
+
+		$this->cron($later + 60);
+
+		self::assertCount(1, $this->board->report_queue->open_withdrawals(), 'no report says the key sent a text, yet it did');
+		self::assertSame(array(), $this->board->log->of('LOG_MINOS_WITHDRAWALS_DROPPED'));
+	}
+
+	public function testAWithdrawalQueuedWhileATextWasLeavingIsNeverForgottenEither(): void
+	{
+		// The race: the withdrawal is queued between the consent being read and the report being
+		// marked; the key changes before the next run.
+		$this->consent(true);
+		$id = $this->judged('zablokowane');
+		$this->asModerator();
+		$this->restore($id);
+		$this->board->reporter->withdraw_all(time());
+		$this->board->report_queue->mark_sending((int) $this->reports($id)[0]['report_id'], time(), true, $this->board->settings->key_fingerprint());
 		$this->board->configure(array(), array(settings::API_KEY => self::KEY_B));
 
 		$this->cron(time() + 5);
 
-		self::assertSame(array(), $this->board->report_queue->open_withdrawals(), 'it would take nothing back');
+		self::assertCount(1, $this->board->report_queue->open_withdrawals());
+		self::assertSame(array(), $this->board->log->of('LOG_MINOS_WITHDRAWALS_DROPPED'));
+	}
+
+	public function testAWithdrawalOfOneItemRefusedAsAnUnknownKeyIsForgottenAfterThirtyDays(): void
+	{
+		$now = time();
+		$this->board->report_queue->queue_withdrawal(report_store::ONE, 'phpbb:5', $now, $this->board->settings->key_fingerprint());
+		$this->gateway->refuse(401, 'brak_klucza');
+		$this->cron($now + 5);
+		self::assertCount(1, $this->board->report_queue->open_withdrawals());
+
+		$this->cron($now + 31 * 86400);
+
+		self::assertSame(array(), $this->board->report_queue->open_withdrawals());
 		$logged = $this->board->log->of('LOG_MINOS_WITHDRAWALS_DROPPED');
 		self::assertCount(1, $logged);
-		self::assertSame(array(1, 'wszystkie'), array_values($logged[0]['data']));
-		self::assertStringNotContainsString($old, json_encode($this->board->log->entries));
+		self::assertSame(array(1, 'id'), array_values($logged[0]['data']));
 	}
 
 	public function testARevokedKeysWithdrawalIsForgottenAfterThirtyDaysNotBefore(): void
@@ -257,6 +296,14 @@ final class ReviewFixesTest extends ReportCase
 		$this->save(array('minos_api_key' => self::KEY_B, 'minos_consent' => '0'));
 
 		self::assertSame(Board::KEY, $this->board->settings->api_key(), 'locked again');
+
+		// The withdrawal is tried again an hour on and is refused again: the first refusal stays,
+		// so the text that left after it keeps the lock.
+		$this->gateway->script[] = array('status' => 401, 'body' => json_encode(array('blad' => array('kod' => 'brak_klucza'))));
+		$this->cron(time() + 3700);
+		self::assertCount(1, $this->board->report_queue->open_withdrawals());
+		$this->save(array('minos_api_key' => self::KEY_B, 'minos_consent' => '0'));
+		self::assertSame(Board::KEY, $this->board->settings->api_key(), 'still locked after the retry');
 	}
 
 	/** @var int */

@@ -252,7 +252,6 @@ class report_store
 			'scope'      => ($scope === self::ONE) ? self::ONE : self::ALL,
 			'item_id'    => ($scope === self::ONE) ? (string) $item_id : '',
 			'key_fp'     => self::fingerprint($key_fp),
-			'had_text'   => $this->had_text($scope, $item_id, $key_fp) ? 1 : 0,
 			'status'     => self::QUEUED,
 			'error_code' => '',
 			'attempts'   => 0,
@@ -260,27 +259,6 @@ class report_store
 			'retry_at'   => (int) $now,
 			'handled_at' => 0,
 		)));
-	}
-
-	/**
-	 * Whether a text was relayed under the key (for a withdrawal of one item: for that item),
-	 * as far as the reports still held say: what a withdrawal under it could take back. An
-	 * unknown key counts as yes.
-	 *
-	 * @param string $scope   {@see ALL} or {@see ONE}.
-	 * @param string $item_id The item id for {@see ONE}.
-	 * @param string $key_fp  The key's fingerprint.
-	 * @return bool
-	 */
-	protected function had_text($scope, $item_id, $key_fp)
-	{
-		$fp = self::fingerprint($key_fp);
-		if ($fp === '')
-		{
-			return true;
-		}
-		return $this->count($this->reports, "key_fp = '" . $fp . "'"
-			. (($scope === self::ONE) ? " AND item_id = '" . $this->db->sql_escape((string) $item_id) . "'" : '')) > 0;
 	}
 
 	/**
@@ -374,8 +352,13 @@ class report_store
 	 */
 	public function mark_withdrawal_retry($id, $retry_at, $error_code, $http_status = 0, $now = 0)
 	{
-		$this->db->sql_query('UPDATE ' . $this->withdrawals . ' SET attempts = attempts + 1, http_status = ' . (int) $http_status . ',
-			refused_at = ' . ((int) $http_status > 0 ? (int) $now : 0) . ', retry_at = ' . (int) $retry_at . ",
+		// `refused_at` first (MySQL reads the columns as already assigned, left to right): the
+		// FIRST refusal of a key the gateway does not know stays, so a text that left after it
+		// keeps the lock whatever the retries answer.
+		$again = ((int) $http_status === 401 && self::code($error_code) === self::REVOKED);
+		$this->db->sql_query('UPDATE ' . $this->withdrawals . ' SET refused_at = ' . ((int) $http_status > 0
+				? ($again ? 'CASE WHEN refused_at > 0 AND http_status = 401 AND error_code = \'' . self::REVOKED . '\' THEN refused_at ELSE ' . (int) $now . ' END' : (int) $now)
+				: '0') . ', attempts = attempts + 1, http_status = ' . (int) $http_status . ', retry_at = ' . (int) $retry_at . ",
 			error_code = '" . $this->db->sql_escape(self::code($error_code)) . "' WHERE withdrawal_id = " . (int) $id);
 	}
 
@@ -449,40 +432,29 @@ class report_store
 	}
 
 	/**
-	 * Forgets the open withdrawals that can never do anything (a deliberate narrowing of R6's
-	 * "never dropped", recorded in the R6 row of `docs/development.md`):
+	 * Forgets the open withdrawals that can never be delivered (a deliberate narrowing of R6's
+	 * "never dropped", recorded in the R6 row of `docs/development.md`): one the gateway refused
+	 * as an unknown key (`401`, `brak_klucza`), of either scope, once it is older than the
+	 * cutoff. No key can send it, and what it would take back is past the retention.
 	 *
-	 * - a withdrawal of everything the gateway refused as an unknown key (`401`, `brak_klucza`)
-	 *   and that is older than the cutoff: no key can send it, and what it would take back is
-	 *   past the retention;
-	 * - a withdrawal for a key other than the current one that never had a text relayed under
-	 *   it: it would take nothing back.
+	 * Nothing else: a withdrawal for another key stays queued, whatever the reports still held
+	 * say about that key (they are forgotten after 30 days, and a text may leave between the
+	 * consent being read and the report being marked): the key may come back, and it costs one
+	 * row.
 	 *
-	 * Nothing else: a withdrawal for another key whose key may still be good stays queued.
-	 *
-	 * @param int    $cutoff Unix seconds.
-	 * @param string $key_fp The current key's fingerprint ('' keeps the second kind).
+	 * @param int $cutoff Unix seconds.
 	 * @return array<string,int> Rows dropped by scope (`all`, `id`): the counts to be logged,
 	 *     never a key or a fingerprint.
 	 */
-	public function drop_undeliverable($cutoff, $key_fp = '')
+	public function drop_undeliverable($cutoff)
 	{
-		$kinds = array(
-			"scope = '" . self::ALL . "' AND key_fp <> '' AND http_status = 401 AND error_code = '" . self::REVOKED . "' AND created_at < " . (int) $cutoff,
-		);
-		if (self::fingerprint($key_fp) !== '')
-		{
-			$kinds[] = "key_fp <> '' AND key_fp <> '" . self::fingerprint($key_fp) . "' AND had_text = 0";
-		}
 		$dropped = array(self::ALL => 0, self::ONE => 0);
-		foreach ($kinds as $kind)
+		foreach (array(self::ALL, self::ONE) as $scope)
 		{
-			foreach (array(self::ALL, self::ONE) as $scope)
-			{
-				$where = "status = '" . self::QUEUED . "' AND scope = '" . $scope . "' AND " . $kind;
-				$dropped[$scope] += $this->count($this->withdrawals, $where);
-				$this->db->sql_query('DELETE FROM ' . $this->withdrawals . ' WHERE ' . $where);
-			}
+			$where = "status = '" . self::QUEUED . "' AND scope = '" . $scope . "' AND key_fp <> '' AND http_status = 401
+				AND error_code = '" . self::REVOKED . "' AND created_at < " . (int) $cutoff;
+			$dropped[$scope] = $this->count($this->withdrawals, $where);
+			$this->db->sql_query('DELETE FROM ' . $this->withdrawals . ' WHERE ' . $where);
 		}
 		return $dropped;
 	}

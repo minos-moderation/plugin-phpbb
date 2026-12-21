@@ -154,7 +154,7 @@ class sweeper extends \phpbb\cron\task\base
 		{
 			// The open withdrawals that can never do anything: counted in the error log, by
 			// scope only (never a key, a fingerprint or an id).
-			foreach ($this->reports->drop_undeliverable($now - self::RETENTION_S, $this->settings->key_fingerprint()) as $scope => $count)
+			foreach ($this->reports->drop_undeliverable($now - self::RETENTION_S) as $scope => $count)
 			{
 				if ($count > 0)
 				{
