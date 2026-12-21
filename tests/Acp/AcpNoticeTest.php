@@ -111,6 +111,20 @@ final class AcpNoticeTest extends TestCase
 		self::assertSame(array(), $this->template->vars);
 	}
 
+	/**
+	 * Shared rule F11: a key-store `503` pauses sending but leaves the configuration usable,
+	 * so the notice about what is missing (F8) says nothing: the key is not "invalid".
+	 */
+	public function testAKeyStoreRefusalIsNotAMissingConfiguration(): void
+	{
+		$this->board->settings->record_pause(settings::PAUSE_UNAVAILABLE, 'klucz_odtwarzany', time() + 300);
+
+		$this->header();
+
+		self::assertTrue($this->board->settings->is_ready());
+		self::assertSame(array(), $this->template->vars);
+	}
+
 	private function header(): void
 	{
 		$notice = new acp_notice($this->board->settings, $this->template, $this->board->language);
