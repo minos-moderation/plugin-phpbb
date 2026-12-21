@@ -306,6 +306,42 @@ final class ReviewFixesTest extends ReportCase
 		self::assertSame(Board::KEY, $this->board->settings->api_key(), 'still locked after the retry');
 	}
 
+	/**
+	 * @return array<string,array{0:mixed}>
+	 */
+	public static function answersBetweenTwoRefusals(): array
+	{
+		return array(
+			'a 503'                     => array(array('status' => 503, 'body' => json_encode(array('blad' => array('kod' => 'magazyn_niedostepny'))))),
+			'no answer'                 => array(null),
+			'a 403 nie_ta_powierzchnia' => array(array('status' => 403, 'body' => json_encode(array('blad' => array('kod' => 'nie_ta_powierzchnia'))))),
+			'a 401 that is HTML'        => array(array('status' => 401, 'body' => '<html>Unauthorized</html>')),
+		);
+	}
+
+	/**
+	 * @dataProvider answersBetweenTwoRefusals
+	 * @param mixed $between An answer (null: none) between two `brak_klucza`.
+	 */
+	public function testTheFirstRefusalSurvivesAnyAnswerBetweenTwoRefusals($between): void
+	{
+		$refusal = array('status' => 401, 'body' => json_encode(array('blad' => array('kod' => 'brak_klucza'))));
+		$this->relayAndRefuse($refusal);
+		// A text leaves under the key after the first refusal (the key works after all).
+		$report = array_values($this->board->report_queue->reports_of('phpbb:' . $this->post))[0];
+		$this->board->report_queue->mark_sending((int) $report['report_id'], time() + 60, true, hash('sha256', Board::KEY));
+
+		$this->gateway->script[] = $between;
+		$this->cron(time() + 2 * 86400);
+		$this->gateway->script[] = $refusal;
+		$this->cron(time() + 4 * 86400);
+
+		$withdrawal = array_values($this->board->report_queue->open_withdrawals())[0];
+		self::assertSame(401, (int) $withdrawal['http_status'], 'refused as an unknown key again');
+		$this->save(array('minos_api_key' => self::KEY_B, 'minos_consent' => '0'));
+		self::assertSame(Board::KEY, $this->board->settings->api_key(), 'the text sent after the first refusal keeps the lock');
+	}
+
 	/** @var int */
 	private $post = 0;
 

@@ -352,13 +352,16 @@ class report_store
 	 */
 	public function mark_withdrawal_retry($id, $retry_at, $error_code, $http_status = 0, $now = 0)
 	{
-		// `refused_at` first (MySQL reads the columns as already assigned, left to right): the
-		// FIRST refusal of a key the gateway does not know stays, so a text that left after it
-		// keeps the lock whatever the retries answer.
-		$again = ((int) $http_status === 401 && self::code($error_code) === self::REVOKED);
-		$this->db->sql_query('UPDATE ' . $this->withdrawals . ' SET refused_at = ' . ((int) $http_status > 0
-				? ($again ? 'CASE WHEN refused_at > 0 AND http_status = 401 AND error_code = \'' . self::REVOKED . '\' THEN refused_at ELSE ' . (int) $now . ' END' : (int) $now)
-				: '0') . ', attempts = attempts + 1, http_status = ' . (int) $http_status . ', retry_at = ' . (int) $retry_at . ",
+		// `refused_at` is the FIRST time the gateway said `brak_klucza` and is never reset: it is
+		// set only by that answer and only while it is 0, whatever the retries in between answer
+		// (a `503`, no answer, a `403`, a `401` that is not the gateway's). A text that left after
+		// it is newer than it for good, so the lock holds whenever the current answer is
+		// `brak_klucza` again ({@see texts_relayed_under}, which also needs that answer: a stale
+		// `refused_at` releases nothing).
+		$revoked = ((int) $http_status === 401 && self::code($error_code) === self::REVOKED);
+		$this->db->sql_query('UPDATE ' . $this->withdrawals . ' SET '
+			. ($revoked ? 'refused_at = CASE WHEN refused_at > 0 THEN refused_at ELSE ' . (int) $now . ' END, ' : '')
+			. 'attempts = attempts + 1, http_status = ' . (int) $http_status . ', retry_at = ' . (int) $retry_at . ",
 			error_code = '" . $this->db->sql_escape(self::code($error_code)) . "' WHERE withdrawal_id = " . (int) $id);
 	}
 

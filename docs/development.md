@@ -422,10 +422,10 @@ verdict, and withdrawing consent"); this is how phpBB carries them out.
   refuses to replace a key while `report_store::texts_relayed_under()` holds - a text left under
   it (`text_at`, set only when the text itself went) after its last confirmed `wszystkie` - unless
   its open `wszystkie` was refused with `401` and the gateway's own JSON code `brak_klucza`
-  (`http_status` + `error_code`, `refused_at`: the FIRST refusal, kept by the retries): a key the gateway does not know never confirms.
+  (`http_status` + `error_code`, `refused_at`: the FIRST `brak_klucza`, set once and never reset by a `503`, no answer, a `403` or a non-gateway `401` in between - `ReviewFixesTest::testTheFirstRefusalSurvivesAnyAnswerBetweenTwoRefusals`): a key the gateway does not know never confirms.
   Nothing else releases it - not a `403` (`nie_ta_powierzchnia`), not a `401` that is not the
   gateway's (HTML, a proxy, another code): fail closed - and a text that left under the key
-  after `refused_at` locks it again. The row stays visible (`MINOS_WITHDRAWAL_KEY_REVOKED` names
+  after `refused_at` locks it again; after a key revoked and then restored the lock lasts until the report of that text is pruned (30 days), or until its withdrawal is confirmed. The row stays visible (`MINOS_WITHDRAWAL_KEY_REVOKED` names
   the gateway's operator; `MINOS_WITHDRAWAL_OTHER_KEY` asks for the previous key). So the sequence is: consent
   off, the gateway confirms, then the new key. The consent is switched off only after its
   withdrawal is queued (`queue_withdrawal` is one transaction with the deletion of the waiting
