@@ -404,9 +404,14 @@ blokowana**; wycofanie zostaje widoczne na stronie ustawień z komunikatem, że 
 pod tym kluczem trzeba wycofać u operatora bramy. Nie zdejmuje jej `403`
 (`nie_ta_powierzchnia`), `401` spoza bramy (serwer pośredniczący, zapora, HTML, inny kod) ani
 błąd serwera — blokada ustępuje wtedy dopiero po potwierdzeniu wycofania — a tekst, który wyszedł pod
-tym kluczem po pierwszej takiej odmowie, zakłada ją z powrotem (pierwsza odmowa `brak_klucza` jest
+tym kluczem po pierwszej odmowie `brak_klucza`, zakłada ją z powrotem (pierwsza odmowa `brak_klucza` jest
 zapamiętana na stałe, niezależnie od późniejszych odpowiedzi). Gdy klucz został odrzucony, a potem
-zadziałał (został przywrócony), blokada trwa do usunięcia zgłoszenia z tym tekstem, czyli do 30 dni. Blokada dotyczy tylko tekstu, który faktycznie wyszedł
+zadziałał (został przywrócony), blokada trwa do usunięcia zgłoszenia z tym tekstem, czyli do 30 dni, albo do potwierdzenia
+wycofania wszystkiego zakolejkowanego już po tym tekście (wyłącz zgodę ponownie i poczekaj na
+potwierdzenie). Odniesieniem jest najwcześniejsza odmowa spośród otwartych wycofań wszystkiego
+dla tego klucza. Znane ograniczenie: pierwsze takie wycofanie jest zapominane 30 dni po
+zakolejkowaniu, a zgłoszenie z późniejszym tekstem może jeszcze istnieć — wtedy zwalnia blokadę
+samo drugie wycofanie. Blokada dotyczy tylko tekstu, który faktycznie wyszedł
 pod kluczem — zgłoszenie wysłane ponownie już bez tekstu jej nie podtrzymuje. Zgodę wyłącza się dopiero po zakolejkowaniu
 jej wycofania: gdy zapis się nie powiedzie, zgoda zostaje włączona, a ponowny zapis ponawia próbę.
 

@@ -279,15 +279,18 @@ class report_store
 		// A key the gateway says is not a key (`401` with the gateway's own `brak_klucza`) cannot
 		// confirm its withdrawal ever: the lock would hold the administrator out for the 30 days
 		// of the retention. Nothing else releases it - not a `403` (`nie_ta_powierzchnia`), not a
-		// `401` that is not the gateway's (a proxy, a firewall, HTML): that fails closed. And a
-		// text that left under the key after the refusal locks it again. The withdrawal stays
-		// open and visible; the README sends the administrator to the gateway's operator.
-		$result = $this->db->sql_query('SELECT MAX(refused_at) AS at FROM ' . $this->withdrawals . "
-			WHERE scope = '" . self::ALL . "' AND status = '" . self::QUEUED . "' AND key_fp = '" . $fp . "'
-				AND http_status = 401 AND error_code = '" . self::REVOKED . "'");
+		// `401` that is not the gateway's (a proxy, a firewall, HTML): that fails closed. The
+		// reference is the EARLIEST refusal of any open withdrawal of everything for the key,
+		// whatever it answers now (a later withdrawal of the same key is refused later, and a text
+		// that left between them must keep the lock), and a text that left under the key after it
+		// locks again. The withdrawals stay open and visible; the README sends the administrator
+		// to the gateway's operator.
+		$result = $this->db->sql_query('SELECT MIN(refused_at) AS first_at, SUM(CASE WHEN http_status = 401 AND error_code = \'' . self::REVOKED . '\' THEN 1 ELSE 0 END) AS revoked FROM ' . $this->withdrawals . "
+			WHERE scope = '" . self::ALL . "' AND status = '" . self::QUEUED . "' AND key_fp = '" . $fp . "' AND refused_at > 0");
 		$row = $this->db->sql_fetchrow($result);
 		$this->db->sql_freeresult($result);
-		if ($row && (int) $row['at'] > 0 && $this->count($this->reports, "key_fp = '" . $fp . "' AND text_at > " . (int) $row['at']) === 0)
+		if ($row && (int) $row['revoked'] > 0 && (int) $row['first_at'] > 0
+			&& $this->count($this->reports, "key_fp = '" . $fp . "' AND text_at > " . (int) $row['first_at']) === 0)
 		{
 			return false;
 		}

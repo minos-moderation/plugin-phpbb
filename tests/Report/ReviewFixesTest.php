@@ -306,6 +306,40 @@ final class ReviewFixesTest extends ReportCase
 		self::assertSame(Board::KEY, $this->board->settings->api_key(), 'still locked after the retry');
 	}
 
+	public function testASecondWithdrawalOfTheSameKeyRefusedLaterDoesNotReleaseTheLock(): void
+	{
+		$refusal = array('status' => 401, 'body' => json_encode(array('blad' => array('kod' => 'brak_klucza'))));
+		// W1: a text under key A, the consent off, refused as an unknown key.
+		$this->relayAndRefuse($refusal);
+		$now = time();
+		// The consent on again, a second text leaves after that refusal, the consent off again: W2.
+		$this->save(array('minos_consent' => '1'));
+		// The second post is another member's: the author's request first, then the moderator's.
+		$author = (int) $this->board->post($this->post)['poster_id'];
+		$this->board->user->data['user_id'] = $author;
+		$second = $this->judged('zablokowane');
+		$this->board->user->data['user_id'] = self::MODERATOR;
+		$this->restore($second);
+		$this->cron($now + 100);
+		self::assertCount(2, $this->sentReports());
+		self::assertArrayHasKey('tekst', $this->sentReports()[1]['body']);
+		$this->save(array('minos_consent' => '0'));
+		self::assertCount(2, $this->board->report_queue->open_withdrawals());
+
+		// Both are refused, days apart: W2's refusal is later than the second text.
+		$this->gateway->script[] = $refusal;
+		$this->gateway->script[] = $refusal;
+		$this->cron($now + 2 * 86400);
+		foreach ($this->board->report_queue->open_withdrawals() as $withdrawal)
+		{
+			self::assertSame(401, (int) $withdrawal['http_status']);
+		}
+
+		$this->save(array('minos_api_key' => self::KEY_B, 'minos_consent' => '0'));
+
+		self::assertSame(Board::KEY, $this->board->settings->api_key(), 'the second text left after the first refusal');
+	}
+
 	/**
 	 * @return array<string,array{0:mixed}>
 	 */
