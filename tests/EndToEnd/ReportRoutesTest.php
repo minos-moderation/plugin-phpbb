@@ -212,6 +212,8 @@ final class ReportRoutesTest extends TestCase
 		$this->sweep(0);
 		self::assertArrayHasKey('phpbb:' . $id, $this->relayed());
 		$this->ask($code);
+		$key = $this->board->settings->api_key();
+		$fingerprint = $this->board->settings->key_fingerprint();
 		$this->board->reporter->withdraw_all($this->now);
 
 		$this->sweep(5);
@@ -226,6 +228,8 @@ final class ReportRoutesTest extends TestCase
 		self::assertSame($this->now + 5 + $wait, (int) $open[0]['retry_at']);
 		self::assertArrayHasKey('phpbb:' . $id, $this->relayed(), 'the text is still at the review');
 		self::assertNull($this->board->settings->last_error());
+		self::assertSame($key, $this->board->settings->api_key(), 'the key is not invalidated');
+		self::assertTrue($this->board->report_queue->texts_relayed_under($fingerprint), 'the key-change lock still holds');
 
 		$this->ask('');
 		$this->sweep(5 + $wait + 1);
@@ -252,6 +256,7 @@ final class ReportRoutesTest extends TestCase
 			'MINOS_MOCK_WEBHOOK_URL' => 'http://127.0.0.1:9/minos/webhook',
 		));
 		$this->board->configure(array(settings::GATEWAY_URL => "http://127.0.0.1:{$other}"), array(settings::API_KEY => Config::DEFAULT_KEY));
+		self::assertTrue($this->board->report_queue->texts_relayed_under($fingerprint), 'locked until the 401');
 		$this->sweep(5);
 
 		$open = array_values($this->board->report_queue->open_withdrawals());
