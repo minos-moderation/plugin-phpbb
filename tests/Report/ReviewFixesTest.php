@@ -341,6 +341,26 @@ final class ReviewFixesTest extends ReportCase
 	}
 
 	/**
+	 * The refusal releases the lock only while it is the withdrawal's current answer: after a
+	 * `503` to the retry, the stale `refused_at` releases nothing.
+	 */
+	public function testA503AfterARefusalDoesNotReleaseTheLock(): void
+	{
+		$this->relayAndRefuse(array('status' => 401, 'body' => json_encode(array('blad' => array('kod' => 'brak_klucza')))));
+		$fingerprint = hash('sha256', Board::KEY);
+		self::assertFalse($this->board->report_queue->texts_relayed_under($fingerprint), 'released by the refusal');
+
+		$this->gateway->refuse(503, 'magazyn_niedostepny', 30);
+		$this->cron(time() + 3700);
+		$withdrawal = array_values($this->board->report_queue->open_withdrawals())[0];
+		self::assertSame(array('magazyn_niedostepny', '2'), array($withdrawal['error_code'], (string) $withdrawal['attempts']), 'the retry was answered 503');
+
+		$this->save(array('minos_api_key' => self::KEY_B, 'minos_consent' => '0'));
+
+		self::assertSame(Board::KEY, $this->board->settings->api_key(), 'the key stays');
+	}
+
+	/**
 	 * @return array<string,array{0:mixed}>
 	 */
 	public static function answersBetweenTwoRefusals(): array
