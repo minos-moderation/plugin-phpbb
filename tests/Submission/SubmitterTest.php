@@ -188,6 +188,28 @@ final class SubmitterTest extends TestCase
 		self::assertStringEndsWith("\n\n" . $text, $this->gateway->items(0)[0]['tekst'], 'after the topic\'s title');
 	}
 
+	/**
+	 * A word with more marks than the pattern can take: the text stays, the attributes do not.
+	 */
+	public function testAWordWithThousandsOfTitlesKeepsItsText(): void
+	{
+		$limit = ini_set('pcre.jit', '0');
+		$backtrack = ini_set('pcre.backtrack_limit', '100');
+		try
+		{
+			$place = new \ReflectionMethod(\minos\moderation\platform\forum::class, 'place_attributes');
+			$place->setAccessible(true);
+			$text = $place->invoke(null, 'to ' . str_repeat("a\x01", 9000) . ' koniec', array('dymek'));
+		}
+		finally
+		{
+			ini_set('pcre.jit', (string) $limit);
+			ini_set('pcre.backtrack_limit', (string) $backtrack);
+		}
+
+		self::assertSame('to ' . str_repeat('a', 9000) . ' koniec', $text);
+	}
+
 	public function testLinkDomainsAreTheRegistrableDomainsOfTheLinksAtMostTen(): void
 	{
 		$links = array('https://forum.example.org/a', 'http://www.example.org/b', 'https://sklep.example.co.uk/', 'https://example.com.pl/x',

@@ -299,18 +299,20 @@ class forum
 	 * @param string            $text       A text with {@see ATTRIBUTE_MARK}s.
 	 * @param array<int,string> $attributes Their texts, in the marks' order; one that is missing
 	 *     leaves nothing.
-	 * @return string The text without the marks.
+	 * @return string The text without the marks; with no word of an attribute when the pattern
+	 *     fails (a word with thousands of marks): what the reader sees is never lost.
 	 */
 	protected static function place_attributes($text, array $attributes)
 	{
 		$next = 0;
-		return (string) preg_replace_callback('/[^\s\x00\x01]*(?:\x01[^\s\x00\x01]*)+/', static function (array $m) use ($attributes, &$next) {
+		$placed = preg_replace_callback('/[^\s\x00\x01]*(?:\x01[^\s\x00\x01]*)+/', static function (array $m) use ($attributes, &$next) {
 			$count = substr_count($m[0], self::ATTRIBUTE_MARK);
 			$words = array_slice($attributes, $next, $count);
 			$next += $count;
 			array_unshift($words, str_replace(self::ATTRIBUTE_MARK, '', $m[0]));
 			return implode(' ', array_filter($words, 'strlen'));
 		}, $text);
+		return is_string($placed) ? $placed : str_replace(self::ATTRIBUTE_MARK, '', $text);
 	}
 
 	/**
