@@ -754,13 +754,21 @@ class moderation_test extends \phpbb_functional_test_case
 	protected function run_cron()
 	{
 		$this->set_config('minos_moderation_last_sweep', '0');
-		self::request('GET', 'app.php/cron/cron.task.minos.moderation.sweeper', array(), false);
-		// The task runs after the answer.
-		for ($wait = 0; $wait < 50 && $this->config_value('cron_lock') !== '0'; $wait++)
+		// The task runs after the answer, maybe not yet begun when it comes, and not at all while
+		// another run holds phpBB's lock: it has run once its mark is new and the lock is free.
+		for ($wait = 0; $wait < 100; $wait++)
 		{
+			if ($wait % 20 === 0 && $this->config_value('minos_moderation_last_sweep') === '0')
+			{
+				self::request('GET', 'app.php/cron/cron.task.minos.moderation.sweeper', array(), false);
+			}
+			if ($this->config_value('minos_moderation_last_sweep') !== '0' && $this->config_value('cron_lock') === '0')
+			{
+				return;
+			}
 			usleep(100000);
 		}
-		usleep(300000);
+		$this->fail('the cron task did not run');
 	}
 
 	/**
@@ -776,6 +784,14 @@ class moderation_test extends \phpbb_functional_test_case
 		$this->admin_login();
 		$crawler = self::request('GET', 'adm/index.php?i=acp_extensions&mode=main&action=' . $action . '_pre&ext_name=' . urlencode(self::EXT) . '&sid=' . $this->sid);
 		$crawler = self::submit($crawler->selectButton($this->lang('EXTENSION_' . strtoupper($action)))->form());
+		$refresh = $crawler->filter('meta[http-equiv="refresh"]');
+		while (count($refresh))
+		{
+			// "Next step", as a browser follows it (and phpBB's own `disable_ext()`).
+			preg_match('#url=.+/(adm+.+)#', $refresh->attr('content'), $match);
+			$crawler = self::request('POST', $match[1]);
+			$refresh = $crawler->filter('meta[http-equiv="refresh"]');
+		}
 		$message = $crawler->filter('div.successbox')->text();
 		$this->logout();
 		return $message;
