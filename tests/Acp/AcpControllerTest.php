@@ -356,6 +356,22 @@ final class AcpControllerTest extends TestCase
 		self::assertStringContainsString('wycofanie', $explain, 'switching it off');
 	}
 
+	/**
+	 * After a disabling that was interrupted the reports are held back; saving the settings says
+	 * that the extension is used on. A disabling that is going on is not disturbed.
+	 */
+	public function testSavingEndsAnInterruptedDisablingButNotOneThatIsGoingOn(): void
+	{
+		$started = time();
+		$this->board->settings->set_leaving($started);
+		$this->submit($this->form(array()));
+		self::assertSame($started, $this->board->settings->leaving());
+
+		$this->board->settings->set_leaving($started - settings::LEAVING_S);
+		$this->submit($this->form(array()));
+		self::assertSame(0, $this->board->settings->leaving());
+	}
+
 	public function testALostConsentedTextAndWhatWaitsAreShown(): void
 	{
 		$this->board->settings->record_text_lost(1798000000);

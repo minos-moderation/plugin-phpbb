@@ -125,6 +125,25 @@ final class AcpNoticeTest extends TestCase
 		self::assertSame(array(), $this->template->vars);
 	}
 
+	/**
+	 * A disabling that was interrupted leaves the extension enabled for phpBB with its reports held
+	 * back: every ACP page says so, also with the assessment switched off.
+	 */
+	public function testAnInterruptedDisablingIsToldOnEveryAcpPage(): void
+	{
+		$this->board->settings->set_leaving(time());
+		$this->header();
+		self::assertSame(array(), $this->template->vars, 'a disabling that is going on');
+
+		$this->board->configure(array(settings::ENABLED => 0));
+		$this->board->settings->set_leaving(time() - settings::LEAVING_S);
+		$this->header();
+		self::assertSame(array('S_MINOS_LEAVING_NOTICE', 'MINOS_LEAVING_NOTICE'), array_keys($this->template->vars));
+		self::assertStringContainsString('wyłączanie rozszerzenia zostało przerwane', $this->template->vars['MINOS_LEAVING_NOTICE']);
+		$page = (string) file_get_contents(__DIR__ . '/../../adm/style/event/acp_overall_header_body_before.html');
+		self::assertStringContainsString('{MINOS_LEAVING_NOTICE}', $page);
+	}
+
 	private function header(): void
 	{
 		$notice = new acp_notice($this->board->settings, $this->template, $this->board->language);

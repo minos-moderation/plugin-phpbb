@@ -162,6 +162,11 @@ class acp
 				if (!$errors)
 				{
 					$saved = true;
+					if ($this->settings->leaving_interrupted(time()))
+					{
+						// The administrator goes on using the extension: the reports may leave again.
+						$this->settings->set_leaving(0);
+					}
 					if (!$was_enabled && $this->settings->enabled())
 					{
 						// Switched on again: what waited is sent again, with a fresh time-out.
