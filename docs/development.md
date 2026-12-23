@@ -530,8 +530,8 @@ verdict, and withdrawing consent"); this is how phpBB carries them out.
   replaced, and a consent switched off in the database alone is not withdrawn; switching it off
   on the settings page, disabling and "Delete data" still withdraw it under its key.
   Another: with the key already replaced, a text not taken at its first request and a withdrawal
-  confirmed less than an hour after that run, the old key's withdrawal is opened again and ends
-  only when the old key is set back.
+  confirmed less than an hour after that run, the old key's withdrawal is opened again; it is
+  told, and ends when the old key is set back, or 30 days after the first run that found it gone.
 
 ## The shared rules
 
