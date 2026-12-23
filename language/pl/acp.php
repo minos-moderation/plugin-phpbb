@@ -129,7 +129,7 @@ $lang = array_merge($lang, array(
 	'MINOS_STATUS_SUPERSEDED'    => 'Rozstrzygnięty przez moderatora',
 
 	'MINOS_ERROR_GATEWAY_URL'    => 'Adres bramy musi zaczynać się od https:// (http:// tylko dla localhost) i nie może zawierać danych logowania, parametrów ani kotwicy.',
-	'MINOS_ERROR_KEY_RELAYED'    => 'Nie zmieniono klucza: pod obecnym kluczem wysłano do bramy tekst za zgodą forum, a jego wycofanie nie zostało jeszcze potwierdzone. Klucz wycofuje tylko własne zgłoszenia. Najpierw wyłącz zgodę, poczekaj, aż brama potwierdzi wycofanie (powiadomienie o oczekujących wycofaniach zniknie), i dopiero wtedy zmień klucz. Jeśli klucz unieważniono, nowy wpiszesz, gdy tylko brama odrzuci stary (brak_klucza) przy najbliższym poście, zgłoszeniu albo wycofaniu.',
+	'MINOS_ERROR_KEY_RELAYED'    => 'Nie zmieniono klucza: pod obecnym kluczem wysłano do bramy tekst za zgodą forum, a jego wycofanie nie zostało jeszcze potwierdzone. Klucz wycofuje tylko własne zgłoszenia. Najpierw wyłącz zgodę, poczekaj, aż brama potwierdzi wycofanie (powiadomienie o oczekujących wycofaniach zniknie), i dopiero wtedy zmień klucz. Jeśli klucz unieważniono, nowy wpiszesz, gdy tylko brama pod zapisanym adresem odrzuci stary (brak_klucza) przy najbliższym poście, zgłoszeniu albo wycofaniu; jeśli zmieniasz też adres bramy, najpierw zapisz sam adres.',
 	'MINOS_ERROR_API_KEY'        => 'Klucz API ma postać wgb2b_… (litery, cyfry, „_” i „-”).',
 	'MINOS_ERROR_WEBHOOK_SECRET' => 'Sekret webhooka to od 16 do 255 widocznych znaków ASCII, bez spacji.',
 	'MINOS_ERROR_CHOICE'         => 'Wybrano nieznaną wartość jednego z ustawień.',

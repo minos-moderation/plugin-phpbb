@@ -149,7 +149,7 @@ class acp
 					// failure in between leaves it on, and the next save tries again.
 					unset($form['consent']);
 				}
-				if ($this->key_is_replaced($form['api_key']))
+				if ($this->key_is_replaced($form['api_key'], $form['gateway_url']))
 				{
 					// Texts were relayed under this key and no withdrawal was confirmed under it:
 					// only this key can take them back at the review.
@@ -340,16 +340,21 @@ class acp
 	 * `brak_klucza`), until it accepts something under it: the administrator of a revoked key
 	 * can enter a new one at once, and the old key's withdrawal goes on to its end
 	 * ({@see report_store::end_replaced}). Nothing else releases it - not a `403`, not a `401`
-	 * that is not the gateway's (a proxy, a firewall, HTML): that fails closed.
+	 * that is not the gateway's (a proxy, a firewall, HTML), not a refusal from another address
+	 * than the one being saved, where the key may be known: that fails closed.
 	 *
 	 * @param string $new_key The key the form carries ('' keeps the current one).
+	 * @param string $address The gateway's address the form carries.
 	 * @return bool
 	 */
-	protected function key_is_replaced($new_key)
+	protected function key_is_replaced($new_key, $address)
 	{
 		$current = $this->settings->key_fingerprint();
+		// An address that cannot be saved is told as that, by the form's own validation.
+		$address = rtrim($address, '/');
+		$address = settings::valid_url($address) ? $address : null;
 		return $new_key !== '' && $current !== '' && !hash_equals($current, hash('sha256', $new_key))
-			&& $this->settings->key_unknown_since($current) === 0
+			&& $this->settings->key_unknown_since($current, $address) === 0
 			&& $this->reports->texts_relayed_under($current);
 	}
 

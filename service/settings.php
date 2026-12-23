@@ -497,19 +497,20 @@ class settings
 	 * ({@see accepted}, {@see save}). Only the status, the code and the route: a response body is
 	 * never stored.
 	 *
-	 * @param int    $status The HTTP status.
-	 * @param string $code   The refusal's `kod`, already reduced to a safe label.
-	 * @param int    $now    Unix seconds.
-	 * @param string $route  The route that refused: {@see ROUTE_POSTS}, {@see ROUTE_REPORTS} or
-	 *     {@see ROUTE_WITHDRAWALS}.
-	 * @param string $key_fp The fingerprint of the key the request went under; '' for the forum's.
+	 * @param int           $status The HTTP status.
+	 * @param string        $code   The refusal's `kod`, already reduced to a safe label.
+	 * @param int           $now    Unix seconds.
+	 * @param string        $route  The route that refused: {@see ROUTE_POSTS}, {@see ROUTE_REPORTS}
+	 *     or {@see ROUTE_WITHDRAWALS}.
+	 * @param settings|null $live   The settings as the database holds them now; null for these.
+	 * @param settings|null $used   The settings the request went under; null for these.
 	 * @return void
 	 */
-	public function record_error($status, $code, $now, $route = self::ROUTE_POSTS, $key_fp = '')
+	public function record_error($status, $code, $now, $route = self::ROUTE_POSTS, ?settings $live = null, ?settings $used = null)
 	{
 		if ((int) $status === 401 && $code === report_store::REVOKED)
 		{
-			$this->record_unknown_key($key_fp, $now);
+			$this->record_unknown_key($used ?: $this, $live ?: $this, $now);
 		}
 		$this->config->set(self::LAST_ERROR, (int) $status . ' ' . $code . ' ' . $route);
 		$this->config->set(self::LAST_ERROR_TIME, (int) $now, false);
@@ -535,49 +536,108 @@ class settings
 	 * Remembers when the gateway FIRST said that it does not know the forum's key (`401` with its
 	 * own `brak_klucza`), apart from the last refusal: from then on the administrator can enter a
 	 * new key at once, whatever is answered or shown since. It ends when the gateway accepts
-	 * something under the key ({@see key_accepted}) or another key is saved. The key's
-	 * fingerprint and the time, never the key.
+	 * something under the key ({@see key_accepted}) or the forum has another key ({@see save},
+	 * {@see forget_refusal_of_another_key}), and it holds at the gateway address that refused only.
+	 * Two fingerprints and the time, never the key.
 	 *
-	 * @param string $key_fp The fingerprint of the key the request went under; '' for the forum's.
-	 * @param int    $now    Unix seconds.
+	 * @param settings $used The settings the request went under.
+	 * @param settings $live The settings as the database holds them now.
+	 * @param int      $now  Unix seconds.
 	 * @return void
 	 */
-	protected function record_unknown_key($key_fp, $now)
+	protected function record_unknown_key(settings $used, settings $live, $now)
 	{
-		$current = $this->key_fingerprint();
-		// Not of a key that is not the forum's any more, not twice, and not in the tables of an
-		// earlier version, whose removal would leave the setting behind.
-		if ($current !== '' && ($key_fp === '' || $key_fp === $current) && isset($this->config[self::KEY_REFUSED])
-			&& $this->key_unknown_since($current) === 0)
+		$key_fp = $used->key_fingerprint();
+		// Not of a key that is not the forum's any more, not over a refusal that holds, and not in
+		// the tables of an earlier version, whose removal would leave the setting behind.
+		if ($key_fp !== '' && $key_fp === $live->key_fingerprint()
+			&& isset($this->config[self::KEY_REFUSED]) && $live->key_unknown_since($key_fp) === 0)
 		{
-			$this->config->set(self::KEY_REFUSED, $current . ' ' . (int) $now, false);
+			$this->config->set_atomic(self::KEY_REFUSED, (string) $live->config[self::KEY_REFUSED],
+				$key_fp . ' ' . (int) $now . ' ' . hash('sha256', $used->gateway_url()), false);
 		}
 	}
 
 	/**
 	 * When the gateway first said that it does not know a key.
 	 *
-	 * @param string $key_fp The key's fingerprint.
-	 * @return int Unix seconds; 0 when it did not, or has accepted something under it since.
+	 * @param string      $key_fp  The key's fingerprint.
+	 * @param string|null $address The gateway's address the key is for; null for the forum's.
+	 * @return int Unix seconds; 0 when the gateway at that address did not, or has accepted
+	 *     something under the key since. A refusal recorded by an earlier version names no address:
+	 *     it holds for any.
 	 */
-	public function key_unknown_since($key_fp)
+	public function key_unknown_since($key_fp, $address = null)
 	{
-		$parts = explode(' ', (string) $this->config[self::KEY_REFUSED]);
-		return ($key_fp !== '' && count($parts) === 2 && $parts[0] === (string) $key_fp) ? (int) $parts[1] : 0;
+		$refusal = $this->key_refusal();
+		if ($key_fp === '' || $refusal['key_fp'] !== (string) $key_fp)
+		{
+			return 0;
+		}
+		$address = ($address === null) ? $this->gateway_url() : (string) $address;
+		return ($refusal['address'] === '' || $refusal['address'] === hash('sha256', $address)) ? $refusal['time'] : 0;
 	}
 
 	/**
 	 * The gateway itself accepted posts, a report or a withdrawal under a key: it knows the key.
 	 *
-	 * @param string $key_fp The key's fingerprint.
+	 * @param settings      $live The settings as the database holds them now: the refusal may have
+	 *     been recorded by another request after this one began.
+	 * @param settings|null $used The settings the request went under; null for these.
 	 * @return void
 	 */
-	public function key_accepted($key_fp)
+	public function key_accepted(settings $live, ?settings $used = null)
 	{
-		if ($this->key_unknown_since($key_fp) > 0)
+		$refusal = $live->key_refusal();
+		if ($refusal['key_fp'] !== '' && $refusal['key_fp'] === ($used ?: $this)->key_fingerprint())
 		{
-			$this->config->set(self::KEY_REFUSED, '', false);
+			$this->forget_refusal($live);
 		}
+	}
+
+	/**
+	 * Forgets the refusal of a key that is not the forum's any more, also when it went without the
+	 * settings page: a key set back later is to be refused anew before it can be replaced.
+	 *
+	 * @param settings $live The settings as the database holds them now.
+	 * @return void
+	 */
+	public function forget_refusal_of_another_key(settings $live)
+	{
+		$refusal = $live->key_refusal();
+		if ($refusal['key_fp'] !== '' && $refusal['key_fp'] !== $live->key_fingerprint())
+		{
+			$this->forget_refusal($live);
+		}
+	}
+
+	/**
+	 * Forgets the refusal of the key, unless another request has changed it meanwhile.
+	 *
+	 * @param settings $live The settings the refusal was read from.
+	 * @return void
+	 */
+	protected function forget_refusal(settings $live)
+	{
+		if (isset($this->config[self::KEY_REFUSED]))
+		{
+			$this->config->set_atomic(self::KEY_REFUSED, (string) $live->config[self::KEY_REFUSED], '', false);
+		}
+	}
+
+	/**
+	 * The stored refusal of a key: `<key's SHA-256> <unix seconds> <address's SHA-256>`.
+	 *
+	 * @return array{key_fp:string,time:int,address:string} Empty strings and 0 for none; an empty
+	 *     address for one recorded by an earlier version.
+	 */
+	protected function key_refusal()
+	{
+		if (!preg_match('/^([0-9a-f]{64}) ([0-9]{1,12})(?: ([0-9a-f]{64}))?$/', (string) $this->config[self::KEY_REFUSED], $m))
+		{
+			return array('key_fp' => '', 'time' => 0, 'address' => '');
+		}
+		return array('key_fp' => $m[1], 'time' => (int) $m[2], 'address' => isset($m[3]) ? $m[3] : '');
 	}
 
 	/**

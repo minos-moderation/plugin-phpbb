@@ -202,14 +202,16 @@ class report_sender
 
 	/**
 	 * Follows the withdrawals of a key the forum does not have any more: tells when one is found,
-	 * and ends it, unconfirmed and told, 30 days later (R6). Not part of
-	 * {@see prepare_withdrawals}, which also runs on the tables of an earlier version.
+	 * and ends it, unconfirmed and told, 30 days later (R6). A refusal of such a key is forgotten.
+	 * Not part of {@see prepare_withdrawals}, which also runs on the tables of an earlier version.
 	 *
 	 * @return void
 	 */
 	public function follow_replaced_keys()
 	{
-		$fingerprint = $this->reader->read()->key_fingerprint();
+		$live = $this->reader->read();
+		$fingerprint = $live->key_fingerprint();
+		$this->settings->forget_refusal_of_another_key($live);
 		$waiting = $this->reports->mark_replaced($fingerprint, $this->now());
 		if ($waiting > 0 && $this->forum !== null)
 		{
@@ -420,7 +422,7 @@ class report_sender
 			$this->settings->accepted(settings::ROUTE_REPORTS);
 			if ($outcome !== '')
 			{
-				$this->settings->key_accepted($fingerprint);
+				$this->settings->key_accepted($this->reader->read(), $live);
 			}
 			$this->reports->finish_report($id, $started, $outcome, $this->now());
 			if ($outcome === 'odrzucone')
@@ -436,7 +438,7 @@ class report_sender
 			return 0;
 		}
 		// A wrong request: a configuration error, never resent (F5b).
-		$this->settings->record_error((int) $status, $code, $this->now(), settings::ROUTE_REPORTS, $fingerprint);
+		$this->settings->record_error((int) $status, $code, $this->now(), settings::ROUTE_REPORTS, $this->reader->read(), $live);
 		if ($this->forum !== null)
 		{
 			$this->forum->log_refusal((int) $status, $code);
@@ -493,7 +495,7 @@ class report_sender
 		if (self::confirmed($status, $data))
 		{
 			$this->settings->accepted(settings::ROUTE_WITHDRAWALS);
-			$this->settings->key_accepted($fingerprint);
+			$this->settings->key_accepted($this->reader->read(), $live);
 			if ($in_flight)
 			{
 				$this->reports->mark_withdrawal_retry($id, $this->now(), report_store::ERROR_IN_FLIGHT, 200);
@@ -516,7 +518,7 @@ class report_sender
 		// Not cured by sending again: told to the administrator, who can still take the consent
 		// back at the review by hand. It stays queued and is tried again every hour, until the
 		// configuration is mended.
-		$this->settings->record_error((int) $status, $code, $this->now(), settings::ROUTE_WITHDRAWALS, $fingerprint);
+		$this->settings->record_error((int) $status, $code, $this->now(), settings::ROUTE_WITHDRAWALS, $this->reader->read(), $live);
 		if ($this->forum !== null)
 		{
 			$this->forum->log_refusal((int) $status, $code);
