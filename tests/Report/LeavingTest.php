@@ -341,6 +341,24 @@ final class LeavingTest extends ReportCase
 		self::assertSame(0, $this->rows("config WHERE config_name = '" . settings::LEAVING . "'"), 'no setting is left behind');
 	}
 
+	/**
+	 * What the README says of "Wyłącz": the reports stop, everything is withdrawn, and the setting
+	 * of the consent is left as it was.
+	 */
+	public function testDisablingLeavesTheConsentAsItWas(): void
+	{
+		$this->relayed();
+		$this->manager()->disable_step(false);
+		self::assertSame(array('WD(all)'), $this->trace());
+		self::assertTrue($this->board->another_process()->settings->consent());
+
+		$this->manager()->enable_step(false);
+		$id = $this->wronglyBlocked('Drugi testowy wpis o pogodzie.');
+		$this->board->another_process()->sweeper()->sweep(time());
+
+		self::assertContains("REP(phpbb:{$id}+TEXT)", $this->trace());
+	}
+
 	public function testEnablingEndsTheLeavingAndTheReportsGoAgain(): void
 	{
 		$id = $this->wronglyBlocked();
