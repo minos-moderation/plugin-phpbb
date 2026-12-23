@@ -25,6 +25,8 @@ $lang = array_merge($lang, array(
 	'MINOS_ACP_OFF'              => 'Ocenianie jest wyłączone: rozszerzenie nic nie robi, a nowe posty publikują się jak dawniej. Najpierw przekaż operatorowi bramy adres webhooka z tej strony: do niego operator wydaje klucz API i sekret webhooka. Potem wpisz je tutaj i włącz ocenianie.',
 	'MINOS_ACP_READY'            => 'Rozszerzenie działa: nowe posty są oceniane przed publikacją.',
 
+	'MINOS_ACP_NEW_MEMBERS'      => 'Nowe konta omijają ocenę: posty użytkowników, którzy mają mniej postów niż limit phpBB dla nowych użytkowników (teraz: %d), phpBB w domyślnej konfiguracji sam kieruje do kolejki do zatwierdzenia i Minos ich nie ocenia. Nie ocenia też postów administratorów i moderatorów forum. Działanie rozszerzenia sprawdzaj zwykłym kontem, które osiągnęło już ten limit.',
+
 	'MINOS_SETTINGS'             => 'Ustawienia',
 	'MINOS_ENABLED'              => 'Oceniaj nowe posty',
 	'MINOS_ENABLED_EXPLAIN'      => 'Wyłączone rozszerzenie nic nie robi: nowe posty publikują się jak dawniej, nic nie jest wysyłane do bramy, a werdykty są odrzucane (webhook odpowiada 404). Posty, które czekały na werdykt, zostają w kolejce do decyzji moderatora; po ponownym włączeniu są wysyłane do oceny od nowa, z nowym czasem oczekiwania.',

@@ -39,6 +39,11 @@ Jeśli klucz wydano wcześniej, bez adresu webhooka albo z innym adresem, przeka
 kroku 4, zanim włączysz ocenianie: bez niego brama odrzuca posty (`brak_webhooka`) albo odsyła
 werdykty gdzie indziej.
 
+**Sprawdzaj działanie kontem, które ma już co najmniej 3 posty.** Postów nowych kont (domyślnie
+mniej niż 3 posty) rozszerzenie zwykle nie ocenia: phpBB sam kieruje je do kolejki do
+zatwierdzenia. Nie ocenia też postów administratorów i moderatorów forum. Test takim kontem
+wygląda, jakby rozszerzenie nie działało (patrz „Których postów rozszerzenie nie wstrzymuje”).
+
 Po instalacji ocenianie jest wyłączone: rozszerzenie niczego nie wstrzymuje, dopóki go nie
 włączysz. Włączone bez poprawnego adresu bramy, klucza lub sekretu wstrzymuje nowe posty i od
 razu stosuje do nich tryb awarii, a każda strona panelu administracji mówi, czego brakuje.

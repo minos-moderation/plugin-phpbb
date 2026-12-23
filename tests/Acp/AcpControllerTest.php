@@ -190,6 +190,19 @@ final class AcpControllerTest extends TestCase
 		self::assertSame('https://forum.example/app.php/minos/webhook', $this->template->vars['MINOS_WEBHOOK_URL']);
 	}
 
+	public function testThePageSaysThatNewMembersPostsAreNotAssessed(): void
+	{
+		$this->board->configure(array(settings::NEW_MEMBER_LIMIT => '7'));
+		$this->show(new FormRequest());
+		self::assertTrue($this->template->vars['S_MINOS_NEW_MEMBERS']);
+		self::assertStringContainsString('(teraz: 7)', $this->template->vars['MINOS_NEW_MEMBERS'], "the board's own limit");
+		self::assertStringContainsString('{MINOS_NEW_MEMBERS}', (string) file_get_contents(__DIR__ . '/../../adm/style/acp_minos_moderation.html'));
+
+		$this->board->configure(array(settings::NEW_MEMBER_LIMIT => '0'));
+		$this->show(new FormRequest());
+		self::assertFalse($this->template->vars['S_MINOS_NEW_MEMBERS'], 'the board has no new members');
+	}
+
 	public function testTheLastRefusalIsShownWithAnExplanation(): void
 	{
 		$this->board->settings->record_error(401, 'brak_klucza', time());

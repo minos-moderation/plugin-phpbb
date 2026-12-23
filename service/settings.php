@@ -114,6 +114,9 @@ class settings
 	const TEXT_LOST = 'minos_moderation_text_lost';
 	const LEAVING = 'minos_moderation_leaving';
 
+	/** phpBB's own `config` key, read only. */
+	const NEW_MEMBER_LIMIT = 'new_member_post_limit';
+
 	/**
 	 * Seconds after which a disabling that has not finished was interrupted: it takes at most two
 	 * requests of ten seconds.
@@ -260,6 +263,17 @@ class settings
 	public function text_lost()
 	{
 		return (int) $this->config[self::TEXT_LOST];
+	}
+
+	/**
+	 * phpBB's own limit of posts under which an account is a new member's: by phpBB's defaults its
+	 * posts go to the approval queue by themselves, and the extension does not assess them.
+	 *
+	 * @return int 0 when the board does not use it.
+	 */
+	public function new_member_limit()
+	{
+		return max(0, (int) $this->config[self::NEW_MEMBER_LIMIT]);
 	}
 
 	/**

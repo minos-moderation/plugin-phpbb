@@ -213,6 +213,8 @@ class acp
 			'S_MINOS_READY'         => $this->settings->is_ready(),
 			'S_MINOS_ENABLED'       => $this->settings->enabled(),
 			'MINOS_NOT_READY'       => self::escape($this->language->lang('MINOS_ACP_NOT_READY', $this->problems_text())),
+			'S_MINOS_NEW_MEMBERS'   => $this->settings->new_member_limit() > 0,
+			'MINOS_NEW_MEMBERS'     => self::escape($this->language->lang('MINOS_ACP_NEW_MEMBERS', $this->settings->new_member_limit())),
 			'MINOS_GATEWAY_URL'     => self::escape($this->shown_url()),
 			'MINOS_KEY_HINT'        => self::escape($this->settings->key_hint()),
 			'MINOS_SECRET_HINT'     => self::escape($this->settings->secret_hint()),
