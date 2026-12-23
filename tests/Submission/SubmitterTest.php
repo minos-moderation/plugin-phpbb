@@ -157,10 +157,35 @@ final class SubmitterTest extends TestCase
 
 		$this->board->posting('', 'post', array('xml' => $xml));
 
-		$text = $this->gateway->items(0)[0]['tekst'];
-		self::assertStringContainsString('skrót', $text);
-		self::assertStringContainsString('podpis "w" atrybucie alt', $text);
-		self::assertStringContainsString('ukryty tytuł', $text);
+		self::assertStringEndsWith("\n\nZobacz obrazek podpis \"w\" atrybucie alt i skrót. ukryty tytuł", $this->gateway->items(0)[0]['tekst']);
+	}
+
+	/**
+	 * Shared rule S1: a title or alt stands beside its word, and never inside one.
+	 *
+	 * @return array<string,array{0:string,1:string}> The stored XML and the text sent.
+	 */
+	public static function attributesBesideTheirWord(): array
+	{
+		return array(
+			'on a part of a word' => array('to <B title="dymek">sło</B>wo dalej', 'to słowo dymek dalej'),
+			'on several words'    => array('<B title="dymek">dwa słowa</B> dalej', 'dwa słowa dymek dalej'),
+			'one in another'      => array('<B title="pierwszy">a <I title="drugi">b</I></B> c', 'a b drugi pierwszy c'),
+			'twice in a word'     => array('<B title="x1">a</B><B title="x2" alt="x3">b</B> c', 'ab x1 x2 x3 c'),
+			'before a block'      => array('<B title="dymek">słowo</B><br/>dalej', "słowo dymek\ndalej"),
+			'an image in a word'  => array('sło<IMG alt="obraz">https://example.org/a.png</IMG>wo', 'słowo obraz'),
+			'on a blank element'  => array('przed <B title="dymek"> </B> po', 'przed  dymek po'),
+		);
+	}
+
+	/**
+	 * @dataProvider attributesBesideTheirWord
+	 */
+	public function testATitleStandsBesideItsWordAndNeverInsideOne(string $xml, string $text): void
+	{
+		$this->board->posting('', 'post', array('xml' => '<r>' . $xml . '</r>'));
+
+		self::assertStringEndsWith("\n\n" . $text, $this->gateway->items(0)[0]['tekst'], 'after the topic\'s title');
 	}
 
 	public function testLinkDomainsAreTheRegistrableDomainsOfTheLinksAtMostTen(): void
