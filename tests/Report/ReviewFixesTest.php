@@ -4,11 +4,11 @@ namespace minos\moderation\tests\Report;
 
 use minos\moderation\controller\acp;
 use minos\moderation\cron\sweeper;
-use minos\moderation\ext;
 use minos\moderation\service\report_sender;
 use minos\moderation\service\report_store;
 use minos\moderation\service\settings;
 use minos\moderation\tests\Fake\Board;
+use minos\moderation\tests\Fake\Extension;
 use minos\moderation\tests\Fake\FormRequest;
 use minos\moderation\tests\Fake\MemoryTemplate;
 use minos\moderation\tests\Fake\RecordingTransport;
@@ -155,6 +155,7 @@ final class ReviewFixesTest extends ReportCase
 	public function testAWithdrawalForAnotherKeyNeverFillsTheBatchOfTheCurrentOne(): void
 	{
 		$old = hash('sha256', Board::KEY);
+		$this->board->report_queue->mark_relayed(1, time(), $old);
 		for ($i = 1; $i <= report_sender::BATCH; $i++)
 		{
 			$this->board->report_queue->queue_withdrawal(report_store::ONE, 'phpbb:' . $i, time(), $old);
@@ -173,6 +174,7 @@ final class ReviewFixesTest extends ReportCase
 	{
 		$now = time();
 		$old = hash('sha256', Board::KEY);
+		$this->board->report_queue->mark_relayed(1, $now - 91 * 86400, $old);
 		$this->board->report_queue->queue_withdrawal(report_store::ALL, '', $now - 90 * 86400, $old);
 		$this->board->configure(array(), array(settings::API_KEY => self::KEY_B));
 
@@ -214,7 +216,7 @@ final class ReviewFixesTest extends ReportCase
 		$this->asModerator();
 		$this->restore($id);
 		$this->board->reporter->withdraw_all(time());
-		$this->board->report_queue->mark_sending((int) $this->reports($id)[0]['report_id'], time(), true, $this->board->settings->key_fingerprint());
+		$this->onItsWay($id, time());
 		$this->board->configure(array(), array(settings::API_KEY => self::KEY_B));
 
 		$this->cron(time() + 5);
@@ -292,7 +294,7 @@ final class ReviewFixesTest extends ReportCase
 
 		// A text leaves under the key again (the key works after all).
 		$report = array_values($this->board->report_queue->reports_of('phpbb:' . $this->post))[0];
-		$this->board->report_queue->mark_sending((int) $report['report_id'], time() + 60, true, hash('sha256', Board::KEY));
+		$this->board->report_queue->mark_relayed((int) $report['report_id'], time() + 60, hash('sha256', Board::KEY));
 		$this->save(array('minos_api_key' => self::KEY_B, 'minos_consent' => '0'));
 
 		self::assertSame(Board::KEY, $this->board->settings->api_key(), 'locked again');
@@ -383,7 +385,7 @@ final class ReviewFixesTest extends ReportCase
 		$this->relayAndRefuse($refusal);
 		// A text leaves under the key after the first refusal (the key works after all).
 		$report = array_values($this->board->report_queue->reports_of('phpbb:' . $this->post))[0];
-		$this->board->report_queue->mark_sending((int) $report['report_id'], time() + 60, true, hash('sha256', Board::KEY));
+		$this->board->report_queue->mark_relayed((int) $report['report_id'], time() + 60, hash('sha256', Board::KEY));
 
 		$this->gateway->script[] = $between;
 		$this->cron(time() + 2 * 86400);
@@ -499,13 +501,13 @@ final class ReviewFixesTest extends ReportCase
 	public function testAFailingPruneNeverHoldsBackTheWithdrawals(): void
 	{
 		$this->board->reporter->withdraw_all(time());
-		$store = new class($this->board->db, Board::PREFIX . 'minos_reports', Board::PREFIX . 'minos_withdrawals') extends report_store {
+		$store = new class($this->board->db, Board::PREFIX . 'minos_reports', Board::PREFIX . 'minos_withdrawals', Board::PREFIX . 'minos_relayed') extends report_store {
 			public function prune($cutoff, $key_fp = "")
 			{
 				throw new \RuntimeException('prune');
 			}
 		};
-		$sender = new report_sender($this->board->settings, $store, $this->gateway, $this->board->forum);
+		$sender = new report_sender($this->board->settings, $store, $this->gateway, $this->board->settings_reader, $this->board->forum);
 		$sweeper = new sweeper($this->board->config, $this->board->settings, $this->board->store, $this->board->submitter, $this->board->applier,
 			$this->board->forum, $store, $sender);
 
@@ -522,29 +524,37 @@ final class ReviewFixesTest extends ReportCase
 		$id = $this->judged('zablokowane');
 		$this->asModerator();
 		$this->restore($id);
-		$this->board->report_queue->mark_sending((int) $this->reports($id)[0]['report_id'], time(), true, $this->board->settings->key_fingerprint());
+		$this->onItsWay($id, time());
 		$gateway = new RecordingTransport();
-		$extension = $this->extension($gateway);
+		$extension = new Extension($this->board, $gateway);
 
 		$extension->purge_step(false);
 
 		self::assertCount(1, $gateway->to('/api/v1/b2b/zgloszenia/wycofanie'));
-		self::assertSame(array(), $this->board->report_queue->open_withdrawals());
+		self::assertCount(1, $this->board->report_queue->open_withdrawals(), 'a confirmation does not cover the text on its way');
+		self::assertCount(1, $this->board->log->of('LOG_GENERAL_ERROR'), 'so the administrator is told');
 	}
 
-	public function testDisablingStillWaitsForATextInFlight(): void
+	/**
+	 * Nothing waits for the cron task of an extension that is disabled: the withdrawal is asked
+	 * for at once, and stays open - loudly - because the text on its way may come after it.
+	 */
+	public function testDisablingAsksAtOnceAlsoWhileATextIsInFlight(): void
 	{
 		$this->consent(true);
 		$id = $this->judged('zablokowane');
 		$this->asModerator();
 		$this->restore($id);
-		$this->board->report_queue->mark_sending((int) $this->reports($id)[0]['report_id'], time(), true, $this->board->settings->key_fingerprint());
+		$this->onItsWay($id, time());
 		$gateway = new RecordingTransport();
+		$extension = new Extension($this->board, $gateway);
 
-		$this->extension($gateway)->disable_step(false);
+		self::assertFalse($extension->disable_step(false));
 
-		self::assertSame(array(), $gateway->to('/api/v1/b2b/zgloszenia/wycofanie'), 'the table survives: the cron sends it after the report');
+		self::assertCount(1, $gateway->to('/api/v1/b2b/zgloszenia/wycofanie'));
 		self::assertCount(1, $this->board->report_queue->open_withdrawals());
+		self::assertCount(1, $this->board->log->of('LOG_GENERAL_ERROR'));
+		self::assertCount(1, $extension->console);
 	}
 
 	public function testTheConsentTextHasNoRawMarkup(): void
@@ -563,44 +573,6 @@ final class ReviewFixesTest extends ReportCase
 
 	/** @var MemoryTemplate */
 	private $template;
-
-	private function extension(RecordingTransport $gateway)
-	{
-		$board = $this->board;
-		$container = new class($board) {
-			private $board;
-
-			public function __construct($board)
-			{
-				$this->board = $board;
-			}
-
-			public function get($id)
-			{
-				$map = array('config' => $this->board->config, 'config_text' => $this->board->config_text, 'dbal.conn' => $this->board->db);
-				return $map[$id];
-			}
-
-			public function getParameter($name)
-			{
-				return ($name === 'core.table_prefix') ? Board::PREFIX : null;
-			}
-		};
-		return new class($container, $gateway) extends ext {
-			public $gateway;
-
-			public function __construct($container, $gateway)
-			{
-				parent::__construct($container);
-				$this->gateway = $gateway;
-			}
-
-			protected function transport()
-			{
-				return $this->gateway;
-			}
-		};
-	}
 
 	private function display(): MemoryTemplate
 	{

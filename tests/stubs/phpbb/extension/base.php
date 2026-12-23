@@ -21,6 +21,17 @@ class base
 	}
 
 	/**
+	 * phpBB's (running the migrations): the stub finishes at once.
+	 *
+	 * @param mixed $old_state
+	 * @return bool
+	 */
+	public function enable_step($old_state)
+	{
+		return false;
+	}
+
+	/**
 	 * phpBB's: nothing to do, finished.
 	 *
 	 * @param mixed $old_state

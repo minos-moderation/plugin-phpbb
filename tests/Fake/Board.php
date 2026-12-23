@@ -8,6 +8,7 @@ use minos\moderation\event\deferred_verdicts;
 use minos\moderation\event\listener;
 use minos\moderation\migrations\install_schema;
 use minos\moderation\migrations\queue_notice;
+use minos\moderation\migrations\relayed_texts;
 use minos\moderation\migrations\report_queue;
 use minos\moderation\migrations\support_signal;
 use minos\moderation\migrations\verdict_times;
@@ -19,6 +20,7 @@ use minos\moderation\service\report_sender;
 use minos\moderation\service\report_store;
 use minos\moderation\service\reporter;
 use minos\moderation\service\settings;
+use minos\moderation\service\settings_reader;
 use minos\moderation\service\submitter;
 use minos\moderation\service\transport_interface;
 use minos\moderation\service\verdict_applier;
@@ -134,6 +136,9 @@ class Board
 	/** @var report_store The queues of wrong-verdict reports and withdrawals. */
 	public $report_queue;
 
+	/** @var settings_reader */
+	public $settings_reader;
+
 	/** @var report_sender */
 	public $report_sender;
 
@@ -162,7 +167,7 @@ class Board
 		{
 			$board->install();
 		}
-		$board->config = new \phpbb\config\config();
+		$board->config = new StoredConfig($board->db, self::PREFIX . 'config');
 		$board->config_text = new \phpbb\config\db_text();
 		$board->configure();
 
@@ -187,8 +192,9 @@ class Board
 		$board->applier = new verdict_applier($board->settings, $board->store, $board->forum, $board->db);
 		$board->submitter = new submitter($board->settings, $board->store, $board->forum, $board->transport, $board->applier);
 		$board->receiver = new receiver($board->settings, $board->store, $board->applier);
-		$board->report_queue = new report_store($board->db, self::PREFIX . 'minos_reports', self::PREFIX . 'minos_withdrawals');
-		$board->report_sender = new report_sender($board->settings, $board->report_queue, $board->transport, $board->forum);
+		$board->report_queue = new report_store($board->db, self::PREFIX . 'minos_reports', self::PREFIX . 'minos_withdrawals', self::PREFIX . 'minos_relayed');
+		$board->settings_reader = new settings_reader($board->db, $board->config_text, self::PREFIX . 'config');
+		$board->report_sender = new ClockedSender($board->settings, $board->report_queue, $board->transport, $board->settings_reader, $board->forum);
 		$board->reporter = new reporter($board->settings, $board->store, $board->report_queue, $board->forum, $board->db);
 		$board->decisions = new decisions($board->settings, $board->reporter, $board->forum, $board->auth, $board->user);
 		$board->hook_decisions();
@@ -262,6 +268,21 @@ class Board
 			$this->settings = new settings($this->config, $this->config_text);
 			$this->rewire();
 		}
+	}
+
+	/**
+	 * Another request on the same database: its own copy of the configuration, loaded now, and
+	 * the services over it.
+	 *
+	 * @return self
+	 */
+	public function another_process()
+	{
+		$other = clone $this;
+		$other->config = new StoredConfig($this->db, self::PREFIX . 'config');
+		$other->settings = new settings($other->config, $this->config_text);
+		$other->rewire_services();
+		return $other;
 	}
 
 	/**
@@ -594,6 +615,8 @@ class Board
 	public function install()
 	{
 		$prefix = self::PREFIX;
+		$this->db->pdo->exec("CREATE TABLE {$prefix}config (config_name TEXT PRIMARY KEY, config_value TEXT NOT NULL DEFAULT '',
+			is_dynamic INTEGER NOT NULL DEFAULT 0)");
 		$this->db->pdo->exec("CREATE TABLE {$prefix}forums (forum_id INTEGER PRIMARY KEY, forum_name TEXT NOT NULL DEFAULT '')");
 		$this->db->pdo->exec("CREATE TABLE {$prefix}users (user_id INTEGER PRIMARY KEY, username TEXT NOT NULL DEFAULT '',
 			user_email TEXT NOT NULL DEFAULT '', user_ip TEXT NOT NULL DEFAULT '', user_posts INTEGER NOT NULL DEFAULT 0)");
@@ -648,11 +671,11 @@ class Board
 				$this->db->pdo->exec('CREATE INDEX ' . $table . '_' . $name . ' ON ' . $table . ' (' . implode(', ', (array) $key[1]) . ')');
 			}
 		}
-		foreach (array(verdict_times::class, queue_notice::class, support_signal::class, report_queue::class) as $class)
+		foreach (array(verdict_times::class, queue_notice::class, support_signal::class, report_queue::class, relayed_texts::class) as $class)
 		{
 			$later = new $class(new \phpbb\config\config(), $this->db, null, './', 'php', self::PREFIX);
 			$changes = $later->update_schema();
-			foreach ($changes['add_columns'] as $table => $columns)
+			foreach (isset($changes['add_columns']) ? $changes['add_columns'] : array() as $table => $columns)
 			{
 				foreach ($columns as $name => $definition)
 				{
@@ -721,13 +744,21 @@ class Board
 	 */
 	protected function rewire()
 	{
+		$this->rewire_services();
+		$this->hook_decisions();
+	}
+
+	/**
+	 * @return void
+	 */
+	protected function rewire_services()
+	{
 		$this->applier = new verdict_applier($this->settings, $this->store, $this->forum, $this->db);
 		$this->submitter = new submitter($this->settings, $this->store, $this->forum, $this->transport, $this->applier);
 		$this->receiver = new receiver($this->settings, $this->store, $this->applier);
-		$this->report_sender = new report_sender($this->settings, $this->report_queue, $this->transport, $this->forum);
+		$this->report_sender = new ClockedSender($this->settings, $this->report_queue, $this->transport, $this->settings_reader, $this->forum);
 		$this->reporter = new reporter($this->settings, $this->store, $this->report_queue, $this->forum, $this->db);
 		$this->decisions = new decisions($this->settings, $this->reporter, $this->forum, $this->auth, $this->user);
-		$this->hook_decisions();
 		$this->deferred = new deferred_verdicts($this->applier, $this->forum);
 		$this->listener = new listener($this->settings, $this->store, $this->forum, $this->submitter, $this->auth, $this->language, $this->user, $this->applier);
 	}

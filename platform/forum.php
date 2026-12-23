@@ -1142,6 +1142,31 @@ class forum
 	}
 
 	/**
+	 * Writes into the error log that withdrawals of consent that cover nothing were dropped: no
+	 * text left under their key, and another key has replaced it.
+	 *
+	 * @param int $count How many.
+	 * @return void
+	 */
+	public function log_withdrawals_void($count)
+	{
+		$this->log->add('critical', ANONYMOUS, '', 'LOG_MINOS_WITHDRAWALS_VOID', false, array((int) $count));
+	}
+
+	/**
+	 * Writes into the error log that a text left the forum while the extension's data was being
+	 * deleted and the gateway did not confirm its withdrawal. Under phpBB's own log entry: the
+	 * extension's texts are not loaded any more.
+	 *
+	 * @return void
+	 */
+	public function log_consent_left()
+	{
+		$this->language->add_lang('install', 'minos/moderation');
+		$this->log->add('critical', ANONYMOUS, '', 'LOG_GENERAL_ERROR', false, array('Minos', $this->language->lang('MINOS_DELETED_NOT_WITHDRAWN')));
+	}
+
+	/**
 	 * Writes into the error log that one post could not be handled: the step and the post id
 	 * only, never an exception's message (it may carry SQL with the post's text).
 	 *

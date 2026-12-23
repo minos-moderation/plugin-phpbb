@@ -21,6 +21,8 @@ interface driver_interface
 
 	public function sql_affectedrows();
 
+	public function sql_return_on_error($fail = false);
+
 	public function sql_escape($msg);
 
 	public function sql_in_set($field, $array, $negate = false, $allow_empty_set = false);

@@ -2,6 +2,7 @@ parameters:
     minos.moderation.tables.pending: '%core.table_prefix%minos_pending'
     minos.moderation.tables.reports: '%core.table_prefix%minos_reports'
     minos.moderation.tables.withdrawals: '%core.table_prefix%minos_withdrawals'
+    minos.moderation.tables.relayed: '%core.table_prefix%minos_relayed'
 
 services:
     minos.moderation.settings:
@@ -9,6 +10,13 @@ services:
         arguments:
             - '@config'
             - '@config_text'
+
+    minos.moderation.settings_reader:
+        class: minos\moderation\service\settings_reader
+        arguments:
+            - '@dbal.conn'
+            - '@config_text'
+            - '%tables.config%'
 
     minos.moderation.store:
         class: minos\moderation\service\pending_store
@@ -22,6 +30,7 @@ services:
             - '@dbal.conn'
             - '%minos.moderation.tables.reports%'
             - '%minos.moderation.tables.withdrawals%'
+            - '%minos.moderation.tables.relayed%'
 
     minos.moderation.forum:
         class: minos\moderation\platform\forum
@@ -71,6 +80,7 @@ services:
             - '@minos.moderation.settings'
             - '@minos.moderation.report_store'
             - '@minos.moderation.transport'
+            - '@minos.moderation.settings_reader'
             - '@minos.moderation.forum'
 
     minos.moderation.reporter:

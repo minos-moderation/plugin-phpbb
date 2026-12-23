@@ -7,6 +7,7 @@ use minos\moderation\ext;
 use minos\moderation\service\report_store;
 use minos\moderation\service\settings;
 use minos\moderation\tests\Fake\Board;
+use minos\moderation\tests\Fake\Extension;
 use minos\moderation\tests\Fake\FormRequest;
 use minos\moderation\tests\Fake\MemoryTemplate;
 use minos\moderation\tests\Fake\RecordingTransport;
@@ -211,8 +212,8 @@ final class WithdrawalTest extends ReportCase
 
 		self::assertCount(1, $this->board->log->of('LOG_MINOS_ROW_FAILED'));
 		self::assertCount(1, $this->board->report_queue->open_withdrawals(), 'the second one went on');
-		$this->cron(time() + 5);
-		self::assertSame(array(), $this->board->report_queue->open_withdrawals());
+		$this->cron(time() + report_store::STALE_S + 5);
+		self::assertSame(array(), $this->board->report_queue->open_withdrawals(), 'sent again once its request is given up');
 	}
 
 	public function testAWithdrawalWaitsForAReportCarryingATextThatIsInFlight(): void
@@ -222,7 +223,7 @@ final class WithdrawalTest extends ReportCase
 		$this->asModerator();
 		$this->restore($id);
 		$now = time();
-		$this->board->report_queue->mark_sending((int) $this->reports($id)[0]['report_id'], $now, true);
+		$this->onItsWay($id, $now);
 		$this->board->reporter->withdraw_all($now);
 
 		$this->cron($now + 5);
@@ -234,7 +235,7 @@ final class WithdrawalTest extends ReportCase
 		self::assertCount(1, $this->sentWithdrawals());
 	}
 
-	public function testAWithdrawalQueuedWhileATextWasOnItsWayIsSentAgainForThatReport(): void
+	public function testAWithdrawalQueuedWhileATextWasOnItsWayGoesRightAfterItInTheSameRun(): void
 	{
 		$this->consent(true);
 		$id = $this->judged('zablokowane');
@@ -243,18 +244,38 @@ final class WithdrawalTest extends ReportCase
 		$board = $this->board;
 		// The consent is taken back while the report's request is in the gateway's hands.
 		$this->gateway->script[] = static function () use ($board) {
-			$board->reporter->withdraw_all(time());
-			return array('status' => 200, 'body' => json_encode(array('zliczone' => true, 'przekazanie' => 'przekazane')));
+			$board->another_process()->reporter->withdraw_all(time());
+			return self::counted();
 		};
 
 		$this->cron();
 
-		self::assertArrayHasKey('tekst', $this->sentReports()[0]['body'], 'it left with the consent standing');
-		$open = array_values($this->board->report_queue->open_withdrawals());
-		self::assertCount(2, $open, 'the withdrawal of everything, and one for this report, after its answer');
-		self::assertSame('phpbb:' . $id, $open[1]['item_id']);
-		$this->cron(time() + 5);
-		self::assertSame(array('id' => 'phpbb:' . $id), $this->sentWithdrawals()[count($this->sentWithdrawals()) - 1]['body']);
+		self::assertSame(array("REP(phpbb:{$id}+TEXT)", 'WD(all)'), $this->trace(), 'no later run is needed: the extension may be disabled by then');
+		self::assertSame(array(), $this->board->report_queue->open_withdrawals());
+		self::assertSame(array(), $this->board->report_queue->relayed());
+	}
+
+	/**
+	 * The withdrawal was even confirmed while the text was on its way (its request outlived the
+	 * time a report counts as in flight): the item is withdrawn again after the report's answer.
+	 */
+	public function testAWithdrawalConfirmedWhileATextWasOnItsWayIsAskedForAgain(): void
+	{
+		$this->consent(true);
+		$id = $this->judged('zablokowane');
+		$this->asModerator();
+		$this->restore($id);
+		$queue = $this->board->report_queue;
+		$fp = $this->board->settings->key_fingerprint();
+		$this->gateway->script[] = static function () use ($queue, $fp) {
+			$queue->queue_withdrawal(report_store::ALL, '', time(), $fp);
+			$queue->finish_withdrawal($queue->open_withdrawal_of_everything($fp), time(), $fp, $queue->covered_now($fp));
+			return self::counted();
+		};
+
+		$this->cron();
+
+		self::assertSame(array("REP(phpbb:{$id}+TEXT)", "WD(phpbb:{$id})"), $this->trace());
 		self::assertSame(array(), $this->board->report_queue->open_withdrawals());
 	}
 
@@ -270,6 +291,7 @@ final class WithdrawalTest extends ReportCase
 
 		self::assertSame(array(), $this->board->report_queue->open_withdrawals(), 'both confirmed by then');
 		self::assertSame(0, $this->rows('phpbb_minos_withdrawals'), 'confirmed rows go after 30 days');
+		$this->board->report_queue->mark_relayed(1, time(), $this->board->settings->key_fingerprint());
 		$this->board->reporter->withdraw_all(time());
 		$this->board->configure(array(), array(settings::API_KEY => ''));
 		$this->cron(time() + 365 * 86400);
@@ -279,21 +301,7 @@ final class WithdrawalTest extends ReportCase
 	public function testUninstallingWithdrawsEverythingOnceAndNeverBlocksOnTheNetwork(): void
 	{
 		$gateway = new RecordingTransport();
-		$extension = new class($this->container(), $gateway) extends ext {
-			/** @var RecordingTransport */
-			public $gateway;
-
-			public function __construct($container, $gateway)
-			{
-				parent::__construct($container);
-				$this->gateway = $gateway;
-			}
-
-			protected function transport()
-			{
-				return $this->gateway;
-			}
-		};
+		$extension = new Extension($this->board, $gateway);
 
 		self::assertFalse($extension->purge_step(false));
 
@@ -301,95 +309,53 @@ final class WithdrawalTest extends ReportCase
 		self::assertCount(1, $sent);
 		self::assertSame(array('wszystkie' => true), $sent[0]['body']);
 		self::assertSame(array(), $this->board->report_queue->open_withdrawals(), 'confirmed before the data goes');
+		self::assertSame(array(), $this->board->log->of('LOG_GENERAL_ERROR'));
+		self::assertSame(array(), $extension->template->vars);
 
 		// The network fails: the uninstall goes on, and what could not be sent stays queued.
 		$gateway->script[] = null;
 		self::assertFalse($extension->purge_step(false));
 		self::assertCount(1, $this->board->report_queue->open_withdrawals());
 		// Only the first step does it.
-		self::assertFalse($extension->purge_step(true));
+		self::assertFalse($extension->purge_step(ext::LEFT));
+		self::assertFalse($extension->purge_step(ext::WITHDRAWN));
 		self::assertCount(2, $gateway->to('/api/v1/b2b/zgloszenia/wycofanie'));
 	}
 
 	public function testDisablingTheExtensionAttemptsTheWithdrawalToo(): void
 	{
+		$this->consent(true);
 		$gateway = new RecordingTransport();
-		$extension = new class($this->container(), $gateway) extends ext {
-			/** @var RecordingTransport */
-			public $gateway;
 
-			public function __construct($container, $gateway)
-			{
-				parent::__construct($container);
-				$this->gateway = $gateway;
-			}
-
-			protected function transport()
-			{
-				return $this->gateway;
-			}
-		};
-
-		self::assertFalse($extension->disable_step(false));
+		self::assertFalse((new Extension($this->board, $gateway))->disable_step(false));
 
 		self::assertCount(1, $gateway->to('/api/v1/b2b/zgloszenia/wycofanie'));
 	}
 
-	public function testWithoutAKeyOrATableTheUninstallJustGoesOn(): void
+	public function testDisablingWithNothingToTakeBackAsksNothing(): void
+	{
+		$gateway = new RecordingTransport();
+		$extension = new Extension($this->board, $gateway);
+
+		self::assertFalse($extension->disable_step(false));
+
+		self::assertSame(array(), $gateway->requests, 'no consent, no text on record, no withdrawal open');
+		self::assertSame(array(), $this->board->log->of('LOG_GENERAL_ERROR'));
+	}
+
+	public function testWithoutAKeyTheUninstallJustGoesOnAndWithoutATableItStillAsks(): void
 	{
 		$gateway = new RecordingTransport();
 		$this->board->configure(array(), array(settings::API_KEY => ''));
-		$extension = new class($this->container(), $gateway) extends ext {
-			public $gateway;
-
-			public function __construct($container, $gateway)
-			{
-				parent::__construct($container);
-				$this->gateway = $gateway;
-			}
-
-			protected function transport()
-			{
-				return $this->gateway;
-			}
-		};
+		$extension = new Extension($this->board, $gateway);
 		self::assertFalse($extension->purge_step(false));
 		self::assertSame(array(), $gateway->requests);
+		self::assertSame(array(), $this->board->log->of('LOG_GENERAL_ERROR'), 'no key, nothing on record: nothing is left');
 
 		$this->board->db->pdo->exec('DROP TABLE phpbb_minos_withdrawals');
 		$this->board->configure(array(), array(settings::API_KEY => Board::KEY));
 		self::assertFalse($extension->purge_step(false), 'a missing table is no reason to block');
-		self::assertSame(array(), $gateway->requests);
-	}
-
-	/**
-	 * phpBB's own services an extension finds in the container when it is disabled.
-	 *
-	 * @return object
-	 */
-	private function container()
-	{
-		$board = $this->board;
-		return new class($board) {
-			/** @var Board */
-			private $board;
-
-			public function __construct($board)
-			{
-				$this->board = $board;
-			}
-
-			public function get($id)
-			{
-				$map = array('config' => $this->board->config, 'config_text' => $this->board->config_text, 'dbal.conn' => $this->board->db);
-				return $map[$id];
-			}
-
-			public function getParameter($name)
-			{
-				return ($name === 'core.table_prefix') ? Board::PREFIX : null;
-			}
-		};
+		self::assertSame(array('wszystkie' => true), $gateway->to('/api/v1/b2b/zgloszenia/wycofanie')[0]['body'], 'nor to keep silent');
 	}
 
 	private function rows(string $table): int

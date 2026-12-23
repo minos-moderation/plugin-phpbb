@@ -10,10 +10,12 @@
 
 namespace minos\moderation;
 
+use minos\moderation\cron\sweeper;
 use minos\moderation\service\curl_transport;
 use minos\moderation\service\report_sender;
 use minos\moderation\service\report_store;
 use minos\moderation\service\settings;
+use minos\moderation\service\settings_reader;
 
 /**
  * The extension's entry point for phpBB's extension manager.
@@ -25,6 +27,12 @@ class ext extends \phpbb\extension\base
 
 	/** The oldest PHP the extension supports. */
 	const PHP_MIN = '7.4.0';
+
+	/** The state phpBB keeps between the steps of a deletion: everything is withdrawn. */
+	const WITHDRAWN = 'minos_withdrawn';
+
+	/** The same: the withdrawal was tried, and something may be left at the review. */
+	const LEFT = 'minos_left';
 
 	/**
 	 * Refuses to be enabled where it could not work: an older phpBB or PHP, no cURL, or a
@@ -68,38 +76,77 @@ class ext extends \phpbb\extension\base
 	}
 
 	/**
-	 * Disabling: the consent is taken back first (shared rule R7), once, before anything is
-	 * switched off. Never blocks: a withdrawal the gateway does not confirm now stays queued.
+	 * Enabling: once the migrations have run, the extension is not leaving any more
+	 * ({@see disable_step}), and the reports may leave the forum again.
+	 *
+	 * @param mixed $old_state The state the last step left.
+	 * @return mixed False when done.
+	 */
+	public function enable_step($old_state)
+	{
+		$state = parent::enable_step($old_state);
+		if ($state === false)
+		{
+			$this->settings()->set_leaving(0);
+		}
+		return $state;
+	}
+
+	/**
+	 * Disabling: the consent is taken back first (shared rule R7), in at most two requests with a
+	 * short time limit. The order matters, because phpBB counts the extension as enabled until
+	 * this returns and has no switch for its cron task: first {@see settings::LEAVING} holds back
+	 * the reports of a cron run that is already going, only then the withdrawal is queued and
+	 * sent, so no text leaves after it. Never blocks: a withdrawal the gateway does not confirm
+	 * stays queued for when the extension is enabled again, and the administrator is told
+	 * ({@see tell}).
 	 *
 	 * @param mixed $old_state The state the last step left.
 	 * @return mixed False when done.
 	 */
 	public function disable_step($old_state)
 	{
-		if ($old_state === false)
+		if (!$this->take_consent_back(false))
 		{
-			$this->withdraw_everything();
+			$this->log_left('MINOS_DISABLED_NOT_WITHDRAWN');
+			$this->tell('EXTENSION_DISABLE_SUCCESS', 'MINOS_DISABLED_NOT_WITHDRAWN');
 		}
 		return parent::disable_step($old_state);
 	}
 
 	/**
-	 * Deleting the extension's data: the consent is taken back first (shared rule R7), once,
-	 * while the tables still exist. Never blocks the uninstall on the network: one request
-	 * with a short time limit, even while a report with a text is in flight; when it does not
-	 * come back with the gateway's `200`, the withdrawal dies with the table, and the README says what that leaves at the review.
+	 * Deleting the extension's data: everything is withdrawn first (shared rule R7), once, while
+	 * the key and the tables still exist - whenever a key is set, also with the consent off and
+	 * nothing on record (a restored database may have lost the record, and no later run comes).
+	 * Never blocks: what the gateway does not confirm dies with the tables, and the administrator
+	 * is told ({@see tell}), also when phpBB finishes the deletion in a later request.
 	 *
-	 * @param mixed $old_state The state the last step left.
+	 * @param mixed $old_state The state the last step left: {@see WITHDRAWN} or {@see LEFT} once
+	 *     the withdrawal was tried; anything else (also what an enabling that was interrupted left)
+	 *     is the first step.
 	 * @return mixed False when done.
 	 */
 	public function purge_step($old_state)
 	{
-		if ($old_state === false)
+		if ($old_state !== self::WITHDRAWN && $old_state !== self::LEFT)
 		{
-			// Sent even while a report with a text is in flight: there is no later run.
-			$this->withdraw_everything(true);
+			$old_state = $this->take_consent_back(true) ? self::WITHDRAWN : self::LEFT;
+			if ($old_state === self::LEFT)
+			{
+				$this->log_left('MINOS_DELETED_NOT_WITHDRAWN');
+			}
 		}
-		return parent::purge_step($old_state);
+		if ($old_state === self::LEFT)
+		{
+			$this->tell('EXTENSION_DELETE_DATA_SUCCESS', 'MINOS_DELETED_NOT_WITHDRAWN');
+		}
+		if (parent::purge_step($old_state) !== false)
+		{
+			return $old_state;
+		}
+		// The migration that added it removes it, unless it never ran (files replaced, then deleted).
+		$this->container->get('config')->delete(settings::LEAVING, false);
+		return false;
 	}
 
 	/**
@@ -113,32 +160,151 @@ class ext extends \phpbb\extension\base
 	}
 
 	/**
-	 * Queues the withdrawal of everything (`wszystkie: true`) and tries to send it once, with
-	 * phpBB's own services only: the extension's are not in the container of a disabled
-	 * extension. Whatever goes wrong - no key, no table, no network - is left behind.
+	 * Stops the reports, then withdraws everything (`wszystkie: true`) and asks the gateway now,
+	 * with phpBB's own services only: the extension's are not in the container of a disabled
+	 * extension.
 	 *
-	 * @param bool $force Send even while a report with a text is in flight.
-	 * @return void
+	 * @param bool $deleting Whether the data goes too: then it is always asked. Disabling asks
+	 *     only when the consent is on or something is on record.
+	 * @return bool False when something may be left at the review.
 	 */
-	protected function withdraw_everything($force = false)
+	protected function take_consent_back($deleting)
 	{
+		$sender = null;
+		$live = null;
 		try
 		{
-			$prefix = (string) $this->container->getParameter('core.table_prefix');
-			$settings = new settings($this->container->get('config'), $this->container->get('config_text'));
-			if (!$settings->can_call())
-			{
-				return;
-			}
-			$store = new report_store($this->container->get('dbal.conn'), $prefix . 'minos_reports', $prefix . 'minos_withdrawals');
 			$now = time();
-			$store->queue_withdrawal(report_store::ALL, '', $now, $settings->key_fingerprint());
-			$sender = new report_sender($settings, $store, $this->transport());
-			$sender->send_withdrawals($now, $force);
+			$settings = $this->settings();
+			$settings->set_leaving($now);
+
+			$db = $this->container->get('dbal.conn');
+			$tools = $this->container->get('dbal.tools');
+			$prefix = (string) $this->container->getParameter('core.table_prefix');
+			$reader = new settings_reader($db, $this->container->get('config_text'), $prefix . 'config');
+			$live = $reader->read();
+			// Files replaced while the extension was enabled: the tables are of an earlier version
+			// until it is enabled again (0.2.0 had no record of the relayed texts, earlier ones no
+			// queue). An SQL error would end phpBB's request, so it is asked first.
+			$queue = $tools->sql_table_exists($prefix . 'minos_reports') && $tools->sql_table_exists($prefix . 'minos_withdrawals');
+			$record = $tools->sql_table_exists($prefix . 'minos_relayed');
+			$store = new report_store($db, $prefix . 'minos_reports', $prefix . 'minos_withdrawals', $record ? $prefix . 'minos_relayed' : '');
+			$sender = new report_sender($settings, $store, $this->transport(), $reader);
+			$sender->start($now);
+
+			if ($live->api_key() === '')
+			{
+				// Nothing to ask with; what waits for an earlier key is left.
+				return !$queue || !$store->anything_to_withdraw();
+			}
+			if (!$live->can_call())
+			{
+				return !$deleting && (!$queue || !$store->anything_to_withdraw());
+			}
+			if (!$queue)
+			{
+				return !$deleting || $sender->withdraw_unrecorded($live);
+			}
+			$sender->prepare_withdrawals(sweeper::RETENTION_S);
+			if (!$deleting && $record && !$live->consent() && !$store->anything_to_withdraw())
+			{
+				return true;
+			}
+			$store->withdraw_everything($live->key_fingerprint(), $now);
+			$sender->withdraw_now();
+			return !$store->anything_to_withdraw();
 		}
 		catch (\Throwable $e)
 		{
-			// Not blocking: the withdrawal that was queued stays queued, or is gone with its table.
+			// Never blocking, and never silent. The queue failed, so a deletion asks without it.
+			try
+			{
+				if ($deleting && $sender !== null && $live->can_call())
+				{
+					$sender->withdraw_unrecorded($live);
+				}
+			}
+			catch (\Throwable $ignored)
+			{
+				// The administrator is told that it was not confirmed.
+			}
+			return false;
 		}
+	}
+
+	/**
+	 * @return settings The settings, over phpBB's own services.
+	 */
+	protected function settings()
+	{
+		return new settings($this->container->get('config'), $this->container->get('config_text'));
+	}
+
+	/**
+	 * Writes into phpBB's error log that the withdrawal was not confirmed, under phpBB's own entry:
+	 * the extension's texts are not loaded once it is disabled. Where even that fails, into PHP's.
+	 * On the console (`bin/phpbbcli.php`) it is said too, once.
+	 *
+	 * @param string $message A language key of `install.php`.
+	 * @return void
+	 */
+	protected function log_left($message)
+	{
+		try
+		{
+			$text = $this->text($message);
+			$this->container->get('log')->add('critical', ANONYMOUS, '', 'LOG_GENERAL_ERROR', false, array('Minos', $text));
+			if (PHP_SAPI === 'cli')
+			{
+				$this->console($text);
+			}
+		}
+		catch (\Throwable $e)
+		{
+			error_log('Minos: the withdrawal of the consent was not confirmed (' . $message . ')');
+		}
+	}
+
+	/**
+	 * Says it where the administrator looks: in the message the extension manager ends with (its
+	 * template prints a language string, which a template variable `L_...` replaces; phpBB has no
+	 * event there for an extension that is gone).
+	 *
+	 * @param string $page    phpBB's language key of that message.
+	 * @param string $message A language key of `install.php`.
+	 * @return void
+	 */
+	protected function tell($page, $message)
+	{
+		try
+		{
+			$this->container->get('template')->assign_vars(array(
+				'L_' . $page => $this->container->get('language')->lang($page) . '<br><br><strong>' . htmlspecialchars($this->text($message), ENT_COMPAT, 'UTF-8') . '</strong>',
+			));
+		}
+		catch (\Throwable $e)
+		{
+			// It is in the error log.
+		}
+	}
+
+	/**
+	 * @param string $text A line for `bin/phpbbcli.php` (a seam for tests).
+	 * @return void
+	 */
+	protected function console($text)
+	{
+		fwrite(STDERR, $text . "\n");
+	}
+
+	/**
+	 * @param string $key A language key of `install.php`.
+	 * @return string
+	 */
+	protected function text($key)
+	{
+		$language = $this->container->get('language');
+		$language->add_lang('install', 'minos/moderation');
+		return (string) $language->lang($key);
 	}
 }

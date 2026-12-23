@@ -1,0 +1,290 @@
+<?php
+
+namespace minos\moderation\tests\Report;
+
+use minos\moderation\migrations\relayed_texts;
+use minos\moderation\service\report_store;
+use minos\moderation\service\settings;
+use minos\moderation\tests\Fake\Board;
+
+/**
+ * The record that a text left under a key (`minos_relayed`): what locks the key field, what makes
+ * the cron task withdraw a consent that went off without the settings page, when a withdrawal can
+ * end without a confirmation, and how an installation of version 0.2.0 gets its record.
+ */
+final class RelayedRecordTest extends ReportCase
+{
+	const KEY_B = 'wgb2b_nowy-klucz-B-0123456789abcdef0123456789';
+	const DAY = 86400;
+
+	private function locked(string $key = Board::KEY): bool
+	{
+		return $this->board->report_queue->texts_relayed_under(hash('sha256', $key));
+	}
+
+	/**
+	 * @return array<string,array{0:array<string,mixed>}>
+	 */
+	public static function answersThatRelayedNothing(): array
+	{
+		return array(
+			'401 brak_klucza'          => array(self::unknownKey()),
+			'403 profil_niedozwolony'  => array(array('status' => 403, 'body' => '{"blad":{"kod":"profil_niedozwolony"}}')),
+			'429 limit_zgloszen_klucza' => array(array('status' => 429, 'body' => '{"blad":{"kod":"limit_zgloszen_klucza","ponow_za_s":60}}')),
+			'odrzucone'                => array(array('status' => 200, 'body' => '{"zliczone":true,"przekazanie":"odrzucone"}')),
+			'wylaczone'                => array(array('status' => 200, 'body' => '{"zliczone":true,"przekazanie":"wylaczone"}')),
+		);
+	}
+
+	/**
+	 * @dataProvider answersThatRelayedNothing
+	 * @param array<string,mixed> $answer
+	 */
+	public function testAReportTheGatewayRefusedDoesNotLockTheKey(array $answer): void
+	{
+		$this->consent(true);
+		$id = $this->wronglyBlocked();
+		$this->gateway->requests = array();
+		$this->gateway->script[] = $answer;
+
+		$this->cron();
+
+		self::assertSame(array("REP(phpbb:{$id}+TEXT)"), $this->trace());
+		self::assertFalse($this->locked());
+		self::assertSame(array('', '0'), array($this->reports($id)[0]['key_fp'], $this->reports($id)[0]['text_at']));
+	}
+
+	public function testARefusalAfterATryWithoutAnAnswerForgetsNothing(): void
+	{
+		$this->consent(true);
+		$id = $this->wronglyBlocked();
+		$now = time();
+		$this->gateway->script[] = null;
+		$this->cron($now);
+		$this->gateway->script[] = self::unknownKey();
+
+		$this->cron($now + 61);
+
+		self::assertSame('refused', $this->reports($id)[0]['status']);
+		self::assertTrue($this->locked(), 'the first try may have reached the review');
+		self::assertSame((string) $now, $this->reports($id)[0]['text_at']);
+	}
+
+	public function testManyTextsLeaveOneRecordOfTheKeyWhichOutlivesTheReports(): void
+	{
+		$this->consent(true);
+		$this->wronglyBlocked();
+		$this->wronglyBlocked('Drugi testowy wpis o pogodzie.');
+		$now = time();
+		$this->cron($now);
+		self::assertSame(1, (int) $this->board->db->pdo->query('SELECT COUNT(*) FROM phpbb_minos_relayed')->fetchColumn());
+
+		$this->cron($now + 40 * self::DAY);
+
+		self::assertSame(0, (int) $this->board->db->pdo->query('SELECT COUNT(*) FROM phpbb_minos_reports')->fetchColumn());
+		self::assertTrue($this->locked());
+	}
+
+	/**
+	 * The consent switched off in the database (`config:set`, a restored backup), not on the
+	 * settings page: the next run takes it back, whatever the switch, and once.
+	 */
+	public function testAConsentOffWithoutTheSettingsPageIsWithdrawnByTheNextRun(): void
+	{
+		$this->consent(true);
+		$this->wronglyBlocked();
+		$now = time();
+		$this->cron($now);
+		$waiting = $this->wronglyBlocked('Drugi testowy wpis o pogodzie.');
+		$this->gateway->requests = array();
+		$this->board->configure(array(settings::CONSENT => 0, settings::ENABLED => 0));
+
+		$this->gateway->script[] = null;
+		$this->cron($now + 300);
+		self::assertSame(array('WD(all)'), $this->trace());
+		self::assertSame('', $this->reports($waiting)[0]['assessed_text'], 'no waiting report keeps a text');
+		$this->cron($now + 600);
+		self::assertSame(array('WD(all)', 'WD(all)'), $this->trace(), 'the same withdrawal, sent again');
+		self::assertSame(1, (int) $this->board->db->pdo->query('SELECT COUNT(*) FROM phpbb_minos_withdrawals')->fetchColumn());
+
+		$this->cron($now + 900);
+		self::assertCount(2, $this->trace(), 'confirmed: nothing more');
+	}
+
+	public function testWithTheConsentOffAndNothingRelayedNothingIsAsked(): void
+	{
+		$this->wronglyBlocked();
+		$this->gateway->requests = array();
+
+		$this->cron();
+
+		self::assertCount(1, $this->trace());
+		self::assertStringStartsWith('REP(', $this->trace()[0]);
+	}
+
+	public function testSwitchingTheConsentOffWithdrawsUnderEveryKeyATextLeftUnder(): void
+	{
+		$this->consent(true);
+		$this->wronglyBlocked();
+		$this->cron();
+		$this->board->configure(array(settings::CONSENT => 1), array(settings::API_KEY => self::KEY_B));
+
+		$this->board->reporter->withdraw_all(time());
+
+		self::assertEqualsCanonicalizing(array(hash('sha256', Board::KEY), hash('sha256', self::KEY_B)),
+			array_column($this->board->report_queue->open_withdrawals(), 'key_fp'));
+	}
+
+	/**
+	 * The thirty days of an unknown key count from the gateway's FIRST such answer: a gateway
+	 * that was down for a month must not make the first refusal the last.
+	 */
+	public function testTheThirtyDaysOfAnUnknownKeyCountFromItsFirstRefusal(): void
+	{
+		$this->consent(true);
+		$this->wronglyBlocked();
+		$first = time() + 31 * self::DAY;
+		$this->cron($first - 31 * self::DAY);
+		$this->consent(false);
+		$this->gateway->script = array_fill(0, 3, array('status' => 503, 'body' => '{"blad":{"kod":"magazyn_niedostepny"}}'));
+		$this->cron($first - 31 * self::DAY + 5);
+		$this->cron($first - 15 * self::DAY);
+		$this->cron($first - self::DAY);
+		$this->gateway->script = array_fill(0, 3, self::unknownKey());
+
+		$this->cron($first);
+		$this->cron($first + 300);
+		self::assertCount(1, $this->board->report_queue->open_withdrawals(), 'queued 31 days ago, refused now');
+		$this->cron($first + 30 * self::DAY - 60);
+		self::assertCount(1, $this->board->report_queue->open_withdrawals());
+		self::assertSame(array(), $this->board->log->of('LOG_MINOS_WITHDRAWALS_DROPPED'));
+
+		$this->cron($first + 30 * self::DAY + 60);
+		self::assertSame(array(), $this->board->report_queue->open_withdrawals());
+		self::assertCount(1, $this->board->log->of('LOG_MINOS_WITHDRAWALS_DROPPED'));
+		$this->cron($first + 31 * self::DAY);
+		self::assertSame(array(), $this->board->report_queue->open_withdrawals(), 'and is not queued anew');
+	}
+
+	public function testAWithdrawalThatCoversNothingEndsWithItsKey(): void
+	{
+		$this->board->reporter->withdraw_all(time());
+		$this->board->reporter->withdraw_one('phpbb:7', time());
+		$this->gateway->script[] = null;
+		$this->cron();
+		self::assertCount(2, $this->board->report_queue->open_withdrawals(), 'its key is still the forum\'s');
+
+		$this->board->configure(array(), array(settings::API_KEY => self::KEY_B));
+		$this->cron();
+
+		self::assertSame(array(), $this->board->report_queue->open_withdrawals());
+		self::assertSame(array(2), $this->board->log->of('LOG_MINOS_WITHDRAWALS_VOID')[0]['data']);
+	}
+
+	public function testAWithdrawalThatCoversATextOutlivesItsKey(): void
+	{
+		$this->consent(true);
+		$this->wronglyBlocked();
+		$this->cron();
+		$this->board->reporter->withdraw_all(time());
+		$this->board->configure(array(), array(settings::API_KEY => self::KEY_B));
+
+		$this->cron(time() + 90 * self::DAY);
+
+		self::assertCount(1, $this->board->report_queue->open_withdrawals());
+		self::assertSame(array(), $this->board->log->of('LOG_MINOS_WITHDRAWALS_VOID'));
+	}
+
+	public function testAWithdrawalThatCoversNothingWaitsThirtyDaysForAClearedKey(): void
+	{
+		$now = time();
+		$this->board->reporter->withdraw_all($now);
+		$this->board->configure(array(), array(settings::API_KEY => ''));
+
+		$this->cron($now + 29 * self::DAY);
+		self::assertCount(1, $this->board->report_queue->open_withdrawals(), 'the same key may come back');
+		$this->cron($now + 31 * self::DAY);
+
+		self::assertSame(array(), $this->board->report_queue->open_withdrawals());
+	}
+
+	/**
+	 * A `200` that does not say `wycofano` is a proxy's page, not a confirmation.
+	 */
+	public function testOnlyTheGatewaysOwnConfirmationEndsAWithdrawal(): void
+	{
+		$this->board->reporter->withdraw_all(time());
+		$this->gateway->script[] = array('status' => 200, 'body' => '<html>Zaloguj się</html>');
+
+		$this->cron();
+
+		self::assertCount(1, $this->board->report_queue->open_withdrawals());
+	}
+
+	/** A report as version 0.2.0 left it. */
+	private function legacyReport(string $key, int $text_at, string $status = 'sent', string $outcome = 'przekazane', string $code = '', int $attempts = 1): void
+	{
+		$this->board->db->sql_query('INSERT INTO phpbb_minos_reports ' . $this->board->db->sql_build_array('INSERT', array(
+			'key_fp' => hash('sha256', $key), 'text_at' => $text_at, 'status' => $status, 'outcome' => $outcome, 'error_code' => $code,
+			'attempts' => $attempts, 'created_at' => $text_at,
+		)));
+	}
+
+	private function migrate(): void
+	{
+		$migration = new relayed_texts($this->board->config, $this->board->db, null, './', 'php', Board::PREFIX);
+		$migration->record_earlier_texts();
+	}
+
+	public function testAnUpdateFrom020RecordsWhatItsReportsAndOpenWithdrawalsSay(): void
+	{
+		$queue = $this->board->report_queue;
+		$this->legacyReport('relayed', 1000);
+		$this->legacyReport('relayed', 2000);
+		$this->legacyReport('relayed, then withdrawn', 1000);
+		$queue->queue_withdrawal(report_store::ALL, '', 1500, hash('sha256', 'relayed, then withdrawn'));
+		$this->board->db->sql_query("UPDATE phpbb_minos_withdrawals SET status = 'done'");
+		$this->legacyReport('refused at once', 1000, 'refused', '', 'brak_klucza');
+		$this->legacyReport('refused after no answer', 1000, 'refused', '', 'brak_klucza', 2);
+		$this->legacyReport('refused by a proxy', 1000, 'refused', '', 'http_401');
+		$this->legacyReport('not taken', 1000, 'sent', 'odrzucone');
+		$queue->queue_withdrawal(report_store::ALL, '', 3000, hash('sha256', 'its report is forgotten'));
+		$queue->queue_withdrawal(report_store::ALL, '', 4000, hash('sha256', 'its report is forgotten'));
+
+		$this->migrate();
+		$expected = array(
+			hash('sha256', 'relayed')                 => 2000,
+			hash('sha256', 'refused after no answer') => 1000,
+			hash('sha256', 'refused by a proxy')      => 1000,
+			hash('sha256', 'its report is forgotten') => 3000,
+		);
+		self::assertEquals($expected, $queue->relayed());
+
+		$this->migrate();
+		self::assertSame(4, (int) $this->board->db->pdo->query('SELECT COUNT(*) FROM phpbb_minos_relayed')->fetchColumn(), 'run again, it changes nothing');
+	}
+
+	public function testTheMigrationFollowsTheReportQueueAndSwitchesNothingOn(): void
+	{
+		$tools = new class {
+			public $exists = true;
+
+			public function sql_table_exists($table)
+			{
+				return $this->exists && $table === 'phpbb_minos_relayed';
+			}
+		};
+		$config = new \phpbb\config\config();
+		$migration = new relayed_texts($config, $this->board->db, $tools, './', 'php', Board::PREFIX);
+
+		self::assertSame(array('\minos\moderation\migrations\report_queue'), relayed_texts::depends_on());
+		self::assertFalse($migration->effectively_installed(), 'the table alone: the setting is still to come');
+		$config->set(settings::LEAVING, 0);
+		self::assertTrue($migration->effectively_installed());
+		self::assertSame(array('custom', 'config.add'), array_column($migration->update_data(), 0));
+		self::assertSame(array(settings::LEAVING, 0, true), $migration->update_data()[1][1], 'dynamic: never from phpBB\'s cache file');
+		self::assertTrue(is_callable($migration->update_data()[0][1][0]));
+		self::assertSame(array('phpbb_minos_relayed'), array_keys($migration->update_schema()['add_tables']));
+		self::assertSame(array('phpbb_minos_relayed'), $migration->revert_schema()['drop_tables']);
+	}
+}
