@@ -338,6 +338,24 @@ final class KeyReleaseTest extends ReportCase
 	}
 
 	/**
+	 * The same of recording: a refusal another request recorded after the reading stands.
+	 */
+	public function testRecordingARefusalLeavesOneRecordedMeanwhile(): void
+	{
+		$live = $this->board->settings_reader->read();
+		$newer = hash('sha256', self::KEY_B) . ' ' . time() . ' ' . hash('sha256', Board::GATEWAY);
+		$this->board->another_process()->config->set(settings::KEY_REFUSED, $newer, false);
+
+		$this->board->settings->record_error(401, 'brak_klucza', time(), settings::ROUTE_POSTS, $live);
+
+		self::assertSame($newer, $this->board->another_process()->config[settings::KEY_REFUSED]);
+
+		// Nothing recorded in between: it is recorded.
+		$this->board->settings->record_error(401, 'brak_klucza', time(), settings::ROUTE_POSTS, $this->board->settings_reader->read());
+		self::assertGreaterThan(0, $this->board->another_process()->settings->key_unknown_since(hash('sha256', Board::KEY)));
+	}
+
+	/**
 	 * @return array{0:string,1:string} The key and the address as another request finds them.
 	 */
 	private function keyAndAddress(): array
