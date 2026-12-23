@@ -37,7 +37,7 @@ final class WebhookAccessTest extends TestCase
 	{
 		$config = new \phpbb\config\config(array('limit_load' => '0.5', 'board_disable' => '1'));
 
-		(new webhook_access(new Request(array(), '{}', '/minos/webhook', 'POST', $script), $config))->let_deliveries_in(new \phpbb\event\data(array()));
+		(new webhook_access(new Request(array(), '{}', '/minos/webhook', 'POST', $script), $config, './'))->let_deliveries_in(new \phpbb\event\data(array()));
 
 		self::assertTrue(defined('SKIP_CHECK_DISABLED') && SKIP_CHECK_DISABLED, 'phpBB skips the disabled board');
 		self::assertSame('0', $config['limit_load'], 'and the load limit, for this request');
@@ -71,9 +71,46 @@ final class WebhookAccessTest extends TestCase
 	{
 		$config = new \phpbb\config\config(array('limit_load' => '0.5'));
 
-		(new webhook_access(new Request(array(), '', $path, $method, $script), $config))->let_deliveries_in(new \phpbb\event\data(array()));
+		(new webhook_access(new Request(array(), '', $path, $method, $script), $config, './'))->let_deliveries_in(new \phpbb\event\data(array()));
 
 		self::assertFalse(defined('SKIP_CHECK_DISABLED'));
 		self::assertSame('0.5', $config['limit_load']);
+	}
+
+	/**
+	 * @return array<string,array{0:string,1:bool,2:int}> The script, whether `install/` is there,
+	 *     and the status phpBB's page would go out with.
+	 */
+	public function updates(): array
+	{
+		return array(
+			'the webhook during an update'   => array('/app.php', true, 503),
+			'the webhook otherwise'          => array('/app.php', false, 200),
+			'another script during an update' => array('/viewtopic.php', true, 200),
+		);
+	}
+
+	/**
+	 * Shared rule F10: phpBB's page in place of the receiver's answer is not a `2xx`, which the
+	 * gateway would take for a delivered verdict.
+	 *
+	 * @dataProvider updates
+	 * @runInSeparateProcess
+	 */
+	public function testDuringAnUpdateOfPhpbbADeliveryIsToBeSentAgain(string $script, bool $update, int $status): void
+	{
+		$root = sys_get_temp_dir() . '/minos-root-' . getmypid() . '/';
+		mkdir($root . ($update ? 'install' : ''), 0700, true);
+		http_response_code(200);
+		try
+		{
+			(new webhook_access(new Request(array(), '{}', '/minos/webhook', 'POST', $script), new \phpbb\config\config(), $root))->let_deliveries_in(new \phpbb\event\data(array()));
+			self::assertSame($status, http_response_code());
+		}
+		finally
+		{
+			@rmdir($root . 'install');
+			rmdir($root);
+		}
 	}
 }

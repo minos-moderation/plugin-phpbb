@@ -544,14 +544,14 @@ włączeniu forum. Bez tego phpBB odpowiadałby na doręczenie stroną „forum 
 `200`, brama uznałaby werdykt za doręczony, a werdykt by przepadł. Sprawdza to test na
 prawdziwym forum phpBB 3.3 (zadanie `phpbb-functional` w CI).
 
-Wyjątek: w czasie **aktualizacji phpBB** (katalog `install/` na serwerze) phpBB odpowiada na
-każde żądanie, także na doręczenie werdyktu, stroną „forum wyłączone” z kodem `200`, zanim
-rozszerzenie je zobaczy. Brama uznaje wtedy werdykt za doręczony i go nie ponawia: werdykt
-przepada, a post czeka do końca czasu oczekiwania i obsługuje go tryb awarii (fail-closed:
-zostaje w kolejce dla moderatora). Wyłączenie oceniania tego nie zmienia: w czasie aktualizacji
-forum odpowiada bramie samo, także przy wyłączonym ocenianiu, więc werdykty doręczone wtedy
-przepadają. Mimo to na czas aktualizacji phpBB wyłącz ocenianie w ustawieniach rozszerzenia:
-po ponownym włączeniu oceniania czekające posty są wysyłane do bramy od nowa.
+W czasie **aktualizacji phpBB** (katalog `install/` na serwerze) phpBB pokazuje każdemu stronę
+„forum wyłączone” i nie dopuszcza do rozszerzenia żadnego żądania. Doręczenie werdyktu dostaje wtedy
+tę stronę z kodem `503`, więc brama ponawia je, aż usuniesz katalog `install/`. Ponawia jednak tylko
+do upływu 15 minut od przyjęcia postu: gdy aktualizacja trwa dłużej, werdykt nie dochodzi, a post
+po czasie oczekiwania obsługuje tryb awarii (fail-closed: zostaje w kolejce dla moderatora). Dlatego
+na czas dłuższej aktualizacji wyłącz ocenianie w ustawieniach rozszerzenia: po ponownym włączeniu
+czekające posty są wysyłane do bramy od nowa. Gdy aktualizacja wymienia pliki albo wyłącza
+rozszerzenia, forum może też odpowiadać błędem `404` lub `5xx`; brama traktuje je tak samo.
 
 ## Usunięcie rozszerzenia
 

@@ -398,6 +398,52 @@ class moderation_test extends \phpbb_functional_test_case
 		$this->assertSame(array('queued', '1'), array($this->row($post_id)['status'], (string) $this->row($post_id)['revision']));
 	}
 
+	public function test_a_delivery_during_an_update_of_phpbb_is_to_be_sent_again(): void
+	{
+		// phpBB's test environment allows the `install/` directory the checkout has; a real board's
+		// does not, and answers everybody with "board disabled" while it is there.
+		global $phpbb_root_path;
+		$config = $phpbb_root_path . 'config.php';
+		$original = (string) file_get_contents($config);
+		$production = preg_replace("/(PHPBB_ENVIRONMENT',\\s*')[a-z]+'/", "$1production'", $original);
+		$this->assertDirectoryExists($phpbb_root_path . 'install');
+		$this->assertNotSame($original, $production, 'the board names its environment');
+		try
+		{
+			file_put_contents($config, $production);
+			$this->wait_for_board(false);
+			$answer = $this->deliver('{}');
+			$this->record('update of phpBB', $answer);
+		}
+		finally
+		{
+			file_put_contents($config, $original);
+		}
+		$this->assertSame(503, $answer['status']);
+		$this->assertNotSame('', $answer['body'], 'phpBB\'s own page');
+		$this->wait_for_board(true);
+		$this->assertNotSame(503, $this->deliver('{}')['status'], 'the update is over');
+	}
+
+	/**
+	 * The web server may keep the compiled config.php for some seconds (OPcache).
+	 *
+	 * @param bool $open Whether the board is to answer readers, or to say that it is unavailable.
+	 * @return void
+	 */
+	protected function wait_for_board($open)
+	{
+		for ($wait = 0; $wait < 100; $wait++)
+		{
+			if ((strpos(self::request('GET', 'index.php', array(), false)->text(), $this->lang('BOARD_DISABLE')) === false) === $open)
+			{
+				return;
+			}
+			usleep(100000);
+		}
+		$this->fail('the board did not take the other environment');
+	}
+
 	public function test_a_disabled_board_stays_closed_to_every_other_script(): void
 	{
 		// Review of #7, N1: the webhook's path after another script (viewtopic.php/minos/webhook)
@@ -511,7 +557,7 @@ class moderation_test extends \phpbb_functional_test_case
 		$this->configure();
 		$db = $this->get_db();
 		$old = hash('sha256', 'an earlier key');
-		$db->sql_query("INSERT INTO phpbb_minos_relayed (key_fp, report_id, relayed_at) VALUES ('" . $old . "', 0, " . time() . ')');
+		$db->sql_query("INSERT INTO phpbb_minos_relayed (key_fp, report_id, relayed_at) VALUES ('" . $old . "', 0, " . (time() - 60 * 86400) . ')');
 		$this->run_cron();
 		$this->assertSame(1, $this->count_rows('phpbb_minos_withdrawals', "status = 'queued' AND key_fp = '" . $old . "' AND key_gone_at > 0"));
 		$this->assertStringContainsString('czeka na poprzedni klucz API', $this->acp_index());

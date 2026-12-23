@@ -135,6 +135,7 @@ services:
         arguments:
             - '@symfony_request'
             - '@config'
+            - '%core.root_path%'
         tags:
             - { name: event.listener }
 
