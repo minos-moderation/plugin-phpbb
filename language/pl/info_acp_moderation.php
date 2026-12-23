@@ -30,7 +30,7 @@ $lang = array_merge($lang, array(
 	'MINOS_PROBLEM_WEBHOOK_SECRET' => 'brak poprawnego sekretu webhooka',
 
 	// Shown on every ACP page after a disabling of the extension that never finished.
-	'MINOS_LEAVING_NOTICE'         => 'Minos: wyłączanie rozszerzenia zostało przerwane. phpBB nadal ma je za włączone i posty są oceniane, ale zgłoszenia błędnych werdyktów nie są wysyłane. Dokończ wyłączanie (Dostosuj → Zarządzaj rozszerzeniami) albo, aby dalej używać rozszerzenia, zapisz jego ustawienia: Rozszerzenia → Minos → Ustawienia moderacji.',
+	'MINOS_LEAVING_NOTICE'         => 'Minos: wyłączanie rozszerzenia zostało przerwane. phpBB nadal ma je za włączone i posty są oceniane, ale zgłoszenia błędnych werdyktów nie są wysyłane. Dokończ wyłączanie (Dostosowywanie → Zarządzanie rozszerzeniami) albo, aby dalej używać rozszerzenia, zapisz jego ustawienia: Rozszerzenia → Minos → Ustawienia moderacji.',
 
 	'LOG_MINOS_SETTINGS_UPDATED' => '<strong>Zmieniono ustawienia rozszerzenia Minos</strong>',
 	'LOG_MINOS_SUPPORT_REPORT_FAILED' => '<strong>Minos: nie udało się zgłosić moderatorom postu z sygnałem wsparcia</strong><br />» post %1$s, kod %2$s; widoczność postu bez zmian, sygnał widać w dzienniku moderatorów',

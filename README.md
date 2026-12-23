@@ -6,24 +6,38 @@ publikuje go z zamaskowanymi fragmentami albo zostawia w kolejce do zatwierdzeni
 
 > **Stan:** trasa B2B bramy jest otwarta produkcyjnie od 25 października 2026 r. Klucz i
 > sekret webhooka wydaje operator bramy. Bez klucza rozszerzenie można wypróbować z atrapą
-> bramy (zob. `docs/development.md`).
+> bramy (opis dla programistów:
+> <https://github.com/minos-moderation/plugin-phpbb/blob/main/docs/development.md>).
 
 ## Wymagania
 
 - phpBB 3.3, PHP 7.4 lub nowszy z rozszerzeniem cURL;
-- klucz B2B (`wgb2b_…`) i sekret webhooka od operatora bramy;
 - forum dostępne pod publicznym adresem `https://` w domenie (nie adres IP): tam brama
-  odsyła werdykty.
+  odsyła werdykty;
+- klucz B2B (`wgb2b_…`) i sekret webhooka od operatora bramy. Operator wydaje je do adresu
+  webhooka, który pokazuje zainstalowane rozszerzenie, więc nie musisz ich mieć przed instalacją;
+- działający cron phpBB, najlepiej uruchamiany z systemu co 5 minut (patrz „Zadanie cron”).
 
 ## Instalacja
 
-1. Pobierz paczkę ZIP z wydania (albo zbuduj ją poleceniem `bash bin/build-zip.sh`; plik
-   pojawi się w `build/`). Kopia repozytorium bez katalogu `vendor/` nie zadziała.
+1. Pobierz paczkę ZIP z wydania: <https://github.com/minos-moderation/plugin-phpbb/releases>
+   (albo zbuduj ją poleceniem `bash bin/build-zip.sh`; plik pojawi się w `build/`). Kopia
+   repozytorium bez katalogu `vendor/` nie zadziała.
 2. Rozpakuj ją do katalogu `ext/` forum, tak aby powstał katalog `ext/minos/moderation/`.
-3. W panelu administracji: **Dostosuj → Zarządzaj rozszerzeniami → „Minos — moderacja
-   postów” → Włącz**.
-4. Otwórz **Rozszerzenia → Minos → Ustawienia moderacji**, wpisz klucz i sekret, przekaż
-   operatorowi adres webhooka (patrz niżej) i włącz ocenianie.
+3. W panelu administracji: **Dostosowywanie → Zarządzanie rozszerzeniami → „Minos — moderacja
+   postów” → Włącz** (nazwy w panelu zależą od pakietu językowego; po angielsku *Customise →
+   Manage extensions*).
+4. Otwórz **Rozszerzenia → Minos → Ustawienia moderacji** i skopiuj **adres webhooka** (patrz
+   niżej). Klucza jeszcze nie potrzebujesz: ocenianie jest wyłączone, a strona pokazuje adres od
+   razu.
+5. Przekaż ten adres operatorowi bramy. Operator rejestruje go razem z kluczem i odsyła klucz
+   (`wgb2b_…`) oraz sekret webhooka; sekret podaje tylko raz.
+6. Na tej samej stronie wpisz klucz i sekret, wybierz profil oceny i tryb awarii, ustaw „Oceniaj
+   nowe posty” na „Tak” i zapisz.
+
+Jeśli klucz wydano wcześniej, bez adresu webhooka albo z innym adresem, przekaż operatorowi adres z
+kroku 4, zanim włączysz ocenianie: bez niego brama odrzuca posty (`brak_webhooka`) albo odsyła
+werdykty gdzie indziej.
 
 Po instalacji ocenianie jest wyłączone: rozszerzenie niczego nie wstrzymuje, dopóki go nie
 włączysz. Włączone bez poprawnego adresu bramy, klucza lub sekretu wstrzymuje nowe posty i od
@@ -38,7 +52,7 @@ testów, atrapy bramy, `composer.lock` ani plików `composer.json` bibliotek; w�
 
 Nową wersję instaluj zawsze w tej kolejności:
 
-1. **Dostosuj → Zarządzaj rozszerzeniami → „Minos — moderacja postów” → Wyłącz** (nie „Usuń
+1. **Dostosowywanie → Zarządzanie rozszerzeniami → „Minos — moderacja postów” → Wyłącz** (nie „Usuń
    dane”: to usunęłoby zapisane werdykty, ustawienia, klucz i sekret).
 2. Zastąp katalog `ext/minos/moderation/` zawartością nowej paczki (usuń stary katalog i
    rozpakuj nową paczkę na jego miejsce).

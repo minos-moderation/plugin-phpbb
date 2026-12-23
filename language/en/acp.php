@@ -22,7 +22,7 @@ $lang = array_merge($lang, array(
 	'MINOS_ACP_EXPLAIN'          => 'Minos wysyła nowe posty do bramy Wergiliusz, która ocenia ich treść i odsyła werdykt na adres webhooka tego forum. Na czas oceny post czeka w kolejce do zatwierdzenia. Do bramy trafia wyłącznie tekst postu, przy nowym temacie poprzedzony tytułem i ankietą (pytanie i opcje), a przy odpowiedzi — jej własnym tematem, jeśli autor zmienił domyślny „Re: …” (razem pierwsze 3000 znaków, z cytatami i ich autorami, bez formatowania, z tekstem atrybutów title i alt), liczba linków, do 10 domen, na które prowadzą, i informacja, czy to pierwszy post autora. Nigdy nie są wysyłane dane konta autora (e-mail, adres IP, identyfikator, login); jedyne imiona i nazwy, które trafiają do bramy, to te wpisane w treść postu, np. autorzy cytatów, bo brama ocenia je jako część tekstu.',
 	'MINOS_ACP_SAVED'            => 'Ustawienia zostały zapisane.',
 	'MINOS_ACP_NOT_READY'        => 'Ocenianie jest włączone, ale rozszerzenie nie może wysyłać postów do oceny (%s). Do czasu uzupełnienia ustawień każdy nowy post od razu obsługuje tryb awarii (fail-closed: czeka na moderatora; fail-open: jest publikowany bez oceny).',
-	'MINOS_ACP_OFF'              => 'Ocenianie jest wyłączone: rozszerzenie nic nie robi, a nowe posty publikują się jak dawniej. Włącz je i podaj adres bramy, klucz API oraz sekret webhooka.',
+	'MINOS_ACP_OFF'              => 'Ocenianie jest wyłączone: rozszerzenie nic nie robi, a nowe posty publikują się jak dawniej. Najpierw przekaż operatorowi bramy adres webhooka z tej strony: do niego operator wydaje klucz API i sekret webhooka. Potem wpisz je tutaj i włącz ocenianie.',
 	'MINOS_ACP_READY'            => 'Rozszerzenie działa: nowe posty są oceniane przed publikacją.',
 
 	'MINOS_SETTINGS'             => 'Ustawienia',
@@ -31,7 +31,7 @@ $lang = array_merge($lang, array(
 	'MINOS_GATEWAY_URL'          => 'Adres bramy',
 	'MINOS_GATEWAY_URL_EXPLAIN'  => 'Zwykle https://gateway.wergiliusz.app. Tylko https:// (http:// wyłącznie dla localhost, do testów z atrapą bramy).',
 	'MINOS_API_KEY'              => 'Klucz API',
-	'MINOS_API_KEY_EXPLAIN'      => 'Klucz wgb2b_… otrzymany od operatora. Pozostaw puste, aby zachować zapisany klucz. Strona pokazuje tylko jego początek.',
+	'MINOS_API_KEY_EXPLAIN'      => 'Klucz wgb2b_… otrzymany od operatora, któremu przekazano adres webhooka z tej strony. Pozostaw puste, aby zachować zapisany klucz. Strona pokazuje tylko jego początek.',
 	'MINOS_WEBHOOK_SECRET'       => 'Sekret webhooka',
 	'MINOS_WEBHOOK_SECRET_EXPLAIN' => 'Sekret podany jednorazowo razem z kluczem; służy do sprawdzania podpisu werdyktów. Pozostaw puste, aby zachować zapisany sekret.',
 	'MINOS_STORED'               => 'Zapisany',
