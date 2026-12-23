@@ -25,6 +25,7 @@ $lang = array_merge($lang, array(
 	'MINOS_ACP_OFF'              => 'Ocenianie jest wyłączone: rozszerzenie nic nie robi, a nowe posty publikują się jak dawniej. Najpierw przekaż operatorowi bramy adres webhooka z tej strony: do niego operator wydaje klucz API i sekret webhooka. Potem wpisz je tutaj i włącz ocenianie.',
 	'MINOS_ACP_READY'            => 'Rozszerzenie działa: nowe posty są oceniane przed publikacją.',
 
+	'MINOS_ACP_REFUSED'          => 'Ocenianie jest włączone, ale brama odrzuciła ostatnie żądanie (%s): dopóki przyczyna nie ustąpi, nowe posty nie są oceniane i obsługuje je tryb awarii. Wskazówka jest niżej („Ostatni błąd konfiguracji”). Ten komunikat znika po pierwszym przyjętym poście albo po zmianie klucza, adresu bramy lub profilu.',
 	'MINOS_ACP_NEW_MEMBERS'      => 'Nowe konta omijają ocenę: posty użytkowników, którzy mają mniej postów niż limit phpBB dla nowych użytkowników (teraz: %d), phpBB w domyślnej konfiguracji sam kieruje do kolejki do zatwierdzenia i Minos ich nie ocenia. Nie ocenia też postów administratorów i moderatorów forum. Działanie rozszerzenia sprawdzaj zwykłym kontem, które osiągnęło już ten limit.',
 
 	'MINOS_SETTINGS'             => 'Ustawienia',
@@ -84,7 +85,9 @@ $lang = array_merge($lang, array(
 	'MINOS_REPORTS_WAIT'         => 'Zgłoszenia czekające na wysłanie do bramy: %1$d; wycofania zgody czekające na potwierdzenie bramy: %2$d. Rozszerzenie ponawia je, aż brama odpowie; wycofania także przy wyłączonym ocenianiu.',
 
 	'MINOS_LAST_ERROR'           => 'Ostatni błąd konfiguracji',
-	'MINOS_LAST_ERROR_EXPLAIN'   => 'Brama odrzuciła żądanie, a posty obsłużono zgodnie z trybem awarii. Wpis jest też w dzienniku błędów.',
+	'MINOS_LAST_ERROR_EXPLAIN_OCENY' => 'Brama odrzuciła żądanie, a posty obsłużono zgodnie z trybem awarii. Wpis jest też w dzienniku błędów. Ten komunikat znika po pierwszym przyjętym poście albo po zmianie klucza, adresu bramy lub profilu.',
+	'MINOS_LAST_ERROR_EXPLAIN_ZGLOSZENIA' => 'Brama odrzuciła zgłoszenie błędnego werdyktu; nie będzie wysyłane ponownie. Wpis jest też w dzienniku błędów. Ten komunikat znika po następnym przyjętym zgłoszeniu albo po zapisaniu ustawień.',
+	'MINOS_LAST_ERROR_EXPLAIN_WYCOFANIE' => 'Brama odrzuciła wycofanie zgody; rozszerzenie wysyła je ponownie co godzinę. Wpis jest też w dzienniku błędów. Ten komunikat znika po potwierdzeniu wycofania.',
 
 	'MINOS_SIGNATURE_REJECTED'   => 'Webhook odrzucił doręczenia z nieprawidłowym podpisem (od ostatniego przyjętego doręczenia: %1$d, ostatnie: %2$s). %3$s Dopóki podpis się nie zgadza, werdykty bramy nie są stosowane, a posty po czasie oczekiwania obsługuje tryb awarii. Brama dostaje zawsze odpowiedź 401, bez powodu. Komunikat znika po pierwszym doręczeniu z poprawnym podpisem albo po zapisaniu nowego sekretu; takie doręczenie może też wysłać ktoś inny niż brama, kto zna adres webhooka.',
 	'MINOS_SIGNATURE_MISMATCH'   => 'Podpis nie pasuje do sekretu webhooka zapisanego w ustawieniach: sprawdź, czy wpisany sekret jest dokładnie tym, który operator bramy podał razem z kluczem.',

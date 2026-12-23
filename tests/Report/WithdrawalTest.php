@@ -143,6 +143,7 @@ final class WithdrawalTest extends ReportCase
 		$this->cron($now + 3601);
 		self::assertCount(2, $this->sentWithdrawals());
 		self::assertSame(array(), $this->board->report_queue->open_withdrawals());
+		self::assertNull($this->board->settings->last_error(), 'and the refusal is over');
 	}
 
 	public function testASwitchedOffPluginStillSendsItButNoReport(): void

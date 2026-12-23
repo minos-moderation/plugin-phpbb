@@ -114,6 +114,11 @@ class settings
 	const TEXT_LOST = 'minos_moderation_text_lost';
 	const LEAVING = 'minos_moderation_leaving';
 
+	/** The gateway's route a refusal answered ({@see record_error}): posts, reports, withdrawals. */
+	const ROUTE_POSTS = 'oceny';
+	const ROUTE_REPORTS = 'zgloszenia';
+	const ROUTE_WITHDRAWALS = 'wycofanie';
+
 	/** phpBB's own `config` key, read only. */
 	const NEW_MEMBER_LIMIT = 'new_member_post_limit';
 
@@ -450,33 +455,80 @@ class settings
 	}
 
 	/**
-	 * Remembers the last refusal the gateway gave, for the ACP. Only the status and the code:
-	 * a response body is never stored.
+	 * Remembers the last refusal the gateway gave, for the ACP, until its cause is gone
+	 * ({@see accepted}, {@see save}). Only the status, the code and the route: a response body is
+	 * never stored.
 	 *
 	 * @param int    $status The HTTP status.
 	 * @param string $code   The refusal's `kod`, already reduced to a safe label.
 	 * @param int    $now    Unix seconds.
+	 * @param string $route  The route that refused: {@see ROUTE_POSTS}, {@see ROUTE_REPORTS} or
+	 *     {@see ROUTE_WITHDRAWALS}.
 	 * @return void
 	 */
-	public function record_error($status, $code, $now)
+	public function record_error($status, $code, $now, $route = self::ROUTE_POSTS)
 	{
-		$this->config->set(self::LAST_ERROR, (int) $status . ' ' . $code);
+		$this->config->set(self::LAST_ERROR, (int) $status . ' ' . $code . ' ' . $route);
 		$this->config->set(self::LAST_ERROR_TIME, (int) $now, false);
+	}
+
+	/**
+	 * The gateway accepted a request: a refusal of the same route is over, and so is any `401`,
+	 * which was about the key. Another route's refusal says something this answer does not.
+	 *
+	 * @param string $route The route that accepted.
+	 * @return void
+	 */
+	public function accepted($route)
+	{
+		$error = $this->last_error();
+		if ($error !== null && ($error['route'] === $route || $error['status'] === 401))
+		{
+			$this->forget_error();
+		}
+	}
+
+	/**
+	 * Whether the gateway's last word was a refusal that holds for the posts too: the extension
+	 * is configured, yet no post is assessed.
+	 *
+	 * @return bool
+	 */
+	public function refused()
+	{
+		$error = $this->last_error();
+		return $error !== null && ($error['route'] === self::ROUTE_POSTS || $error['status'] === 401);
+	}
+
+	/**
+	 * Forgets the last refusal.
+	 *
+	 * @return void
+	 */
+	protected function forget_error()
+	{
+		if ((string) $this->config[self::LAST_ERROR] !== '')
+		{
+			$this->config->set(self::LAST_ERROR, '');
+			$this->config->set(self::LAST_ERROR_TIME, 0, false);
+		}
 	}
 
 	/**
 	 * The last refusal, for the ACP.
 	 *
-	 * @return array{status:int,code:string,time:int}|null Null when there was none.
+	 * @return array{status:int,code:string,time:int,route:string}|null Null when there was none.
+	 *     One recorded by an earlier version names no route: it reads as the posts'.
 	 */
 	public function last_error()
 	{
 		$value = (string) $this->config[self::LAST_ERROR];
-		if (!preg_match('/^(\d{3}) ([a-z0-9_]{1,40})$/', $value, $m))
+		if (!preg_match('/^(\d{3}) ([a-z0-9_]{1,40})(?: (oceny|zgloszenia|wycofanie))?$/', $value, $m))
 		{
 			return null;
 		}
-		return array('status' => (int) $m[1], 'code' => $m[2], 'time' => (int) $this->config[self::LAST_ERROR_TIME]);
+		return array('status' => (int) $m[1], 'code' => $m[2], 'time' => (int) $this->config[self::LAST_ERROR_TIME],
+			'route' => isset($m[3]) ? $m[3] : self::ROUTE_POSTS);
 	}
 
 	/**
@@ -589,7 +641,9 @@ class settings
 	 * it is the administrator's own action - typically a new key or gateway address after a
 	 * refusal - and the next post tries the gateway at once; a pause that still holds comes
 	 * back with that one refused request. A new secret also forgets the refused signatures
-	 * ({@see forget_rejections}): they were refused with the old one.
+	 * ({@see forget_rejections}): they were refused with the old one. The last refusal is forgotten
+	 * when the key, the gateway or the profile changes, and when it was not about the posts (the
+	 * page showed it); one of the posts whose cause may still be there stays ({@see accepted}).
 	 *
 	 * @param array<string,mixed> $values enabled (bool), gateway_url, api_key, webhook_secret,
 	 *     profile, fail_mode, censored, blocked (strings), timeout_min (int), forums (int[]),
@@ -658,6 +712,11 @@ class settings
 			}
 		}
 
+		if (!$this->refused() || ($key !== '' && $key !== $this->api_key())
+			|| $url !== $this->gateway_url() || $profile !== $this->profile())
+		{
+			$this->forget_error();
+		}
 		$this->config->set(self::ENABLED, empty($values['enabled']) ? 0 : 1);
 		$this->config->set(self::GATEWAY_URL, $url);
 		$this->config->set(self::PROFILE, $profile);

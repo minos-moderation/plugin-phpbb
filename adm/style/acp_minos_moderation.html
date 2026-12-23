@@ -18,6 +18,8 @@
 
 <!-- IF S_MINOS_READY -->
 <div class="successbox"><p>{L_MINOS_ACP_READY}</p></div>
+<!-- ELSEIF S_MINOS_REFUSED -->
+<div class="errorbox"><p>{MINOS_REFUSED}</p></div>
 <!-- ELSEIF S_MINOS_ENABLED -->
 <div class="errorbox"><p>{MINOS_NOT_READY}</p></div>
 <!-- ELSE -->
@@ -53,7 +55,7 @@
 <!-- IF S_MINOS_LAST_ERROR -->
 <fieldset>
 	<legend>{L_MINOS_LAST_ERROR}</legend>
-	<p>{L_MINOS_LAST_ERROR_EXPLAIN}</p>
+	<p>{MINOS_LAST_ERROR_EXPLAIN}</p>
 	<p><strong>{MINOS_LAST_ERROR}</strong> ({MINOS_LAST_ERROR_TIME}): {MINOS_LAST_ERROR_HELP}</p>
 </fieldset>
 <!-- ENDIF -->

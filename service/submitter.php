@@ -380,6 +380,7 @@ class submitter
 		{
 			// The gateway's acceptance: of each item its `przyjete` names, and of no other.
 			$this->settings->clear_pause();
+			$this->settings->accepted(settings::ROUTE_POSTS);
 			$accepted = $this->accepted_ids($data);
 			$missing = array();
 			foreach ($batch as $entry)

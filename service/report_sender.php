@@ -368,6 +368,7 @@ class report_sender
 		}
 		if ($status === 200)
 		{
+			$this->settings->accepted(settings::ROUTE_REPORTS);
 			$this->reports->finish_report($id, $started, $outcome, $this->now());
 			if ($outcome === 'odrzucone')
 			{
@@ -382,7 +383,7 @@ class report_sender
 			return 0;
 		}
 		// A wrong request: a configuration error, never resent (F5b).
-		$this->settings->record_error((int) $status, $code, $this->now());
+		$this->settings->record_error((int) $status, $code, $this->now(), settings::ROUTE_REPORTS);
 		if ($this->forum !== null)
 		{
 			$this->forum->log_refusal((int) $status, $code);
@@ -438,6 +439,7 @@ class report_sender
 		list($status, $data, $code, $wait) = $this->post($live, self::WITHDRAWAL_PATH, $body);
 		if (self::confirmed($status, $data))
 		{
+			$this->settings->accepted(settings::ROUTE_WITHDRAWALS);
 			if ($in_flight)
 			{
 				$this->reports->mark_withdrawal_retry($id, $this->now(), self::ERROR_IN_FLIGHT, 200);
@@ -455,7 +457,7 @@ class report_sender
 		// Not cured by sending again: told to the administrator, who can still take the consent
 		// back at the review by hand. It stays queued and is tried again every hour, until the
 		// configuration is mended.
-		$this->settings->record_error((int) $status, $code, $this->now());
+		$this->settings->record_error((int) $status, $code, $this->now(), settings::ROUTE_WITHDRAWALS);
 		if ($this->forum !== null)
 		{
 			$this->forum->log_refusal((int) $status, $code);

@@ -83,6 +83,10 @@ final class LanguageTest extends TestCase
 		{
 			$used['MINOS_PAUSE_' . $pause] = 'controller/acp.php';
 		}
+		foreach (array('OCENY', 'ZGLOSZENIA', 'WYCOFANIE') as $route)
+		{
+			$used['MINOS_LAST_ERROR_EXPLAIN_' . $route] = 'controller/acp.php';
+		}
 		foreach (array('PROFILE_FORUM_ADULT', 'PROFILE_FORUM_TEEN', 'FAIL_MODE_FAIL_OPEN', 'FAIL_MODE_FAIL_CLOSED',
 			'CENSORED_PUBLISH', 'CENSORED_HOLD', 'BLOCKED_HOLD', 'BLOCKED_DELETE') as $choice)
 		{

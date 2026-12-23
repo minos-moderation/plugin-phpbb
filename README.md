@@ -232,7 +232,9 @@ wskazanym przez bramę (`ponow_za_s`). Strona ustawień pokazuje wtedy kod i god
 rozszerzenie czeka.
 Gdy brama odrzuca żądanie z innego powodu (np. nieznany klucz, brak webhooka, niedozwolony
 profil), ponawianie nie pomoże: posty obsługuje tryb awarii, a kod błędu trafia do
-dziennika błędów phpBB i na stronę ustawień, z krótkim objaśnieniem.
+dziennika błędów phpBB i na stronę ustawień, z krótkim objaśnieniem. Strona nie mówi wtedy, że
+rozszerzenie działa. Komunikat znika sam, gdy brama przyjmie następny post, albo gdy zmienisz
+klucz, adres bramy lub profil; jeśli przyczyna wróci, wraca z następną odmową.
 
 Dokładnie: post przyjmuje wyłącznie odpowiedź `202`, i to tylko wtedy, gdy wymienia go w
 polu `przyjete` (post, którego tam brak, jest ponawiany). Ponawiane są też odpowiedź `429` (z

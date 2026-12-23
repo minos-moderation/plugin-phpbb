@@ -346,6 +346,12 @@ decision).
   or another body). Never the header, the body or the secret. The answer stays `401` with an
   empty body whatever the reason. A delivery that passes, and a new secret saved in the ACP,
   forget it. Anyone who knows the webhook URL can add to it, which the ACP says.
+- **The last refusal lasts as long as its cause** (`settings::record_error`: the status, the code
+  and the route). An answer that accepts ends one of the same route, and any `401`, which was about
+  the key (`settings::accepted`, from `submitter` and `report_sender`); saving the settings ends it
+  with another key, gateway or profile, and always one that was not about the posts, which are not
+  sent again anyway. While one about the posts stands (`settings::refused`), the settings page does
+  not say that the extension works.
 - **`link_domains`** approximates registrable domains without the Public Suffix List: two
   labels, three under a country code's `co`/`com`/`net`/`org`/`edu`/`gov`/`ac`/`info`/`biz`.
 - **A medium's address is not a link** (the plugins' shared rules S2 and F7). phpBB 3.3
@@ -524,7 +530,7 @@ lock is at that tag. The rows marked "0.3.0" (`F11`, `R1`-`R7`) are the rules th
 | `F3` | switched off: 404, and nothing happens | `receiver::receive` (404 before reading anything), `listener` (nothing held or sent), `sweeper::sweep` (no apply, time-out, retry or report; only the 30-day pruning of A8, which holds whatever the switch, and, as 0.3.0's F3 excepts, the withdrawals of R6); `WebhookTest::testSwitchedOffTheWebhookAnswers404AndRecordsNothing`, `ListenerTest::testSwitchedOffAnEditOfAWaitingPostIsNotSent`, `SweeperTest::testSwitchedOffTheTaskOnlyForgetsAndHeldPostsWaitForAModerator` |
 | `F4` | 401 without a usable secret | `settings::valid_secret` (16-255 visible ASCII characters) before `Signature::check` in `receiver::receive`; `WebhookTest::testWithoutAUsableStoredSecretEveryDeliveryIsRefused` |
 | `F5a` | retry 429, 5xx, 408, network failures and a 2xx that accepts nothing; only `202` accepts | `submitter` ("Only `202` accepts" and the shared pause above); `SubmitterTest::testOnlyA202AcceptsAnyOther2xxIsRetriedWithAPause`, `testA408IsANetworkFailureRetriedWithAPause`, `testA202AcceptsTheItemsItNamesAndTheRestIsRetried`, `MockGatewayTest::testOnlyTheMocksAcceptanceAcceptsAPostOverHttp` |
-| `F5b` | any other 4xx is a configuration error | `submitter` (the failure mode, the error log with the code only); `SubmitterTest::testAConfigurationRefusalAppliesTheFailureModeAndRecordsOnlyTheCode`, `testARedirectIsAConfigurationError` |
+| `F5b` | any other 4xx is a configuration error | `submitter` (the failure mode, the error log with the code only); `SubmitterTest::testAConfigurationRefusalAppliesTheFailureModeAndRecordsOnlyTheCode`, `testARedirectIsAConfigurationError`; told until its cause is gone: `AcpControllerTest::testARefusalHoldsBackTheGreenStatusUntilItsCauseIsGone`, `testSavingForgetsARefusalOnlyWithWhatMayHaveCausedIt`, `testARefusalEndsWithAnAcceptanceThatIsAboutTheSameThing` |
 | `F5c` | a `ponow_za_s` past the time-out: the failure mode at once | `submitter` (`ponow_za_s` as sent, before the retry cap; also a pause that outlasts a row's wait); `SubmitterTest::testARefusalEndingAfterThePostsTimeoutAppliesTheFailureModeAtOnce`, `testAPostWhoseWaitEndsBeforeThePauseGetsTheFailureModeAtOnceUnsent` |
 | `F5d` | optional: re-send what fail-open published unassessed once the limit renews | not implemented: the rule is optional and off by default (nie wdrożono, reguła opcjonalna); not a deviation |
 | `F6` | a failing row never stops a loop | `sweeper::sweep`, `deferred_verdicts`, `submitter::submit` (a `try` per row, `forum::log_failure` with the step and the post id); `FailureIsolationTest` |
