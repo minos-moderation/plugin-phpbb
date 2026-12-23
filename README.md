@@ -476,7 +476,8 @@ przechowywania. Menedżer rozszerzeń pilnuje tego sam, ale tylko raz i bez czek
   trwa), a potem wysyła wycofanie wszystkiego — jedno żądanie z limitem 10 sekund, najwyżej dwa,
   gdy w tym czasie odpowiedziało zgłoszenie z tekstem. Pyta bramę, gdy zgoda jest włączona, wysłano
   jakikolwiek tekst albo czeka wycofanie. Tekst, który był wtedy w drodze, wycofuje jeszcze raz
-  przebieg, który go wysłał. Samo ustawienie zgody zostaje takie, jakie było: jeśli była włączona, po
+  przebieg, który go wysłał, jeśli brama potwierdziła tamto wycofanie; jeśli nie, wycofanie czeka na
+  ponowne włączenie rozszerzenia (patrz niżej). Samo ustawienie zgody zostaje takie, jakie było: jeśli była włączona, po
   ponownym włączeniu rozszerzenia teksty z nowych zgłoszeń znów są przekazywane. Aby tak nie było,
   przed wyłączeniem odznacz „Przekazuj tekst do recenzji”.
 - **Usuń dane** wysyła wycofanie wszystkiego zawsze, gdy jest klucz — także przy wyłączonej
