@@ -271,7 +271,7 @@ abstract class ReportCase extends TestCase
 			$fields['minos_consent'] = $this->board->settings->consent() ? '1' : '0';
 		}
 		$this->template = new MemoryTemplate();
-		$controller = new acp($this->board->settings, $this->board->store, $this->board->forum, $this->board->reporter, $this->board->report_queue,
+		$controller = new acp($this->board->settings, $this->board->store, $this->board->forum, $this->board->reporter, $this->board->report_queue, $this->board->settings_reader,
 			new FormRequest($fields), $this->template, $this->board->language, $this->board->log, $this->board->user, new \phpbb\controller\helper(), './', 'php');
 		$controller->display('index.php?i=1');
 		return $this->template;

@@ -151,7 +151,7 @@ final class VerdictStatsTest extends TestCase
 
 	private function show(): void
 	{
-		$controller = new acp($this->board->settings, $this->board->store, $this->board->forum, $this->board->reporter, $this->board->report_queue, new FormRequest(), $this->template,
+		$controller = new acp($this->board->settings, $this->board->store, $this->board->forum, $this->board->reporter, $this->board->report_queue, $this->board->settings_reader, new FormRequest(), $this->template,
 			$this->board->language, $this->board->log, new \phpbb\user(), new \phpbb\controller\helper(), './', 'php');
 		$controller->display('index.php?i=minos');
 	}

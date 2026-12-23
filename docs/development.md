@@ -25,7 +25,7 @@ The repository root is the extension root: phpBB loads it from `ext/minos/modera
 | `service/reporter.php`, `service/report_store.php` | A decision becomes a report in the durable queue (`minos_reports`), once; the withdrawal queue (`minos_withdrawals`); the record of the keys a text left under (`minos_relayed`): R2, R3, R5, R6. |
 | `service/report_sender.php` | `POST /api/v1/b2b/zgloszenia` and `.../zgloszenia/wycofanie` and every class of answer: R3, R4, R6. |
 | `service/settings.php` | The settings, read defensively (an unknown value never publishes). |
-| `service/settings_reader.php` | The settings as the database holds them now, past phpBB's copy of the configuration: read before each report and each run of withdrawals (R3, R6, R7), and before the refusal of a key is recorded or cleared. |
+| `service/settings_reader.php` | The settings as the database holds them now, past phpBB's copy of the configuration: read before each report and each run of withdrawals (R3, R6, R7), and before the refusal of a key is recorded, cleared or acted on in the ACP. |
 | `platform/forum.php` | Every phpBB operation on posts: the one class to check when phpBB changes. |
 | `cron/sweeper.php` | Every 5 minutes: time-outs, retries, leftovers, pruning. |
 | `acp/`, `controller/acp.php`, `adm/style/` | The ACP page. |
@@ -484,10 +484,11 @@ verdict, and withdrawing consent"); this is how phpBB carries them out.
   the form): under another one the key may be known, so a form that changes both is refused until
   the address is saved and the gateway there refuses the key. One recorded by an earlier version, or
   carried over by the migration, names no address and holds for any. The record is read from the
-  database (`settings_reader`) before it is written or cleared, and changed only if it is still the
-  one read (`config::set_atomic`), because a cron run under way has the configuration of its
-  beginning: it neither misses a refusal recorded since nor clears the one of a newer key
-  (`KeyReleaseTest`). Nothing else releases the lock - not a `403` (`nie_ta_powierzchnia`), not a
+  database (`settings_reader`) when the form is saved, and before it is written or cleared, and
+  changed only if it is still the one read (`config::set_atomic`), because a cron run under way
+  has the configuration of its beginning: it neither misses a refusal recorded since nor clears
+  the one of a newer key (`KeyReleaseTest`).
+  Nothing else releases the lock - not a `403` (`nie_ta_powierzchnia`), not a
   `401` that is not the gateway's (HTML, a proxy, another code): fail closed. What the old key relayed, also after that first
   refusal, is then protected by its record and its withdrawal, which goes on to its own end
   (`testATextSentAfterTheRefusalKeepsItsOwnWithdrawal`,

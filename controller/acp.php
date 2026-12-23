@@ -15,6 +15,7 @@ use minos\moderation\service\pending_store;
 use minos\moderation\service\report_store;
 use minos\moderation\service\reporter;
 use minos\moderation\service\settings;
+use minos\moderation\service\settings_reader;
 use Symfony\Component\Routing\Generator\UrlGeneratorInterface;
 
 /**
@@ -59,6 +60,9 @@ class acp
 	/** @var report_store */
 	protected $reports;
 
+	/** @var settings_reader */
+	protected $reader;
+
 	/** @var \phpbb\request\request_interface */
 	protected $request;
 
@@ -89,6 +93,7 @@ class acp
 	 * @param forum                            $forum     The board's user groups; the queue's notices.
 	 * @param reporter                         $reporter  Takes the consent back (R6).
 	 * @param report_store                     $reports   What waits to be sent.
+	 * @param settings_reader                  $reader    The settings as they are now.
 	 * @param \phpbb\request\request_interface $request   The form.
 	 * @param \phpbb\template\template         $template  The page.
 	 * @param \phpbb\language\language         $language  The texts.
@@ -98,7 +103,7 @@ class acp
 	 * @param string                           $root_path phpBB's root path.
 	 * @param string                           $php_ext   `php`.
 	 */
-	public function __construct(settings $settings, pending_store $store, forum $forum, reporter $reporter, report_store $reports, \phpbb\request\request_interface $request,
+	public function __construct(settings $settings, pending_store $store, forum $forum, reporter $reporter, report_store $reports, settings_reader $reader, \phpbb\request\request_interface $request,
 		\phpbb\template\template $template, \phpbb\language\language $language, \phpbb\log\log_interface $log,
 		\phpbb\user $user, \phpbb\controller\helper $helper, $root_path, $php_ext)
 	{
@@ -107,6 +112,7 @@ class acp
 		$this->forum = $forum;
 		$this->reporter = $reporter;
 		$this->reports = $reports;
+		$this->reader = $reader;
 		$this->request = $request;
 		$this->template = $template;
 		$this->language = $language;
@@ -349,12 +355,15 @@ class acp
 	 */
 	protected function key_is_replaced($new_key, $address)
 	{
-		$current = $this->settings->key_fingerprint();
+		// As the database holds it now: the gateway may have accepted something under the key since
+		// this request loaded its configuration, and then the key works.
+		$live = $this->reader->read();
+		$current = $live->key_fingerprint();
 		// An address that cannot be saved is told as that, by the form's own validation.
 		$address = rtrim($address, '/');
 		$address = settings::valid_url($address) ? $address : null;
 		return $new_key !== '' && $current !== '' && !hash_equals($current, hash('sha256', $new_key))
-			&& $this->settings->key_unknown_since($current, $address) === 0
+			&& $live->key_unknown_since($current, $address) === 0
 			&& $this->reports->texts_relayed_under($current);
 	}
 

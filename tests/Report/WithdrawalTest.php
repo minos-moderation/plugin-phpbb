@@ -405,7 +405,7 @@ final class WithdrawalTest extends ReportCase
 			'submit'            => '1',
 		);
 		$helper = new \phpbb\controller\helper();
-		$controller = new acp($this->board->settings, $this->board->store, $this->board->forum, $this->board->reporter, $this->board->report_queue,
+		$controller = new acp($this->board->settings, $this->board->store, $this->board->forum, $this->board->reporter, $this->board->report_queue, $this->board->settings_reader,
 			new FormRequest($fields), new MemoryTemplate(), $this->board->language, $this->board->log, $this->board->user, $helper, './', 'php');
 		$controller->display('index.php?i=1');
 	}

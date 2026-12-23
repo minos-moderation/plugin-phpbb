@@ -298,7 +298,7 @@ final class NotificationTest extends TestCase
 	private function save_assessment(bool $on): void
 	{
 		$GLOBALS['minos_test_form_key_valid'] = true;
-		$controller = new acp($this->board->settings, $this->board->store, $this->board->forum, $this->board->reporter, $this->board->report_queue, new FormRequest(array(
+		$controller = new acp($this->board->settings, $this->board->store, $this->board->forum, $this->board->reporter, $this->board->report_queue, $this->board->settings_reader, new FormRequest(array(
 			'submit'            => 'Wyślij',
 			'minos_enabled'     => $on ? '1' : '0',
 			'minos_gateway_url' => Board::GATEWAY,

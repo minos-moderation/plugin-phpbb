@@ -205,6 +205,23 @@ final class KeyReleaseTest extends ReportCase
 	}
 
 	/**
+	 * The settings page saved by a request that loaded its configuration before the acceptance: the
+	 * key field is locked by what the database says now.
+	 */
+	public function testASettingsPageOlderThanTheAcceptanceDoesNotReplaceTheKey(): void
+	{
+		$this->relayedAndRefused();
+		$page = $this->board->another_process();
+		$this->board->posting('Przyjęty wpis.');
+
+		$this->board = $page;
+		$this->save(array('minos_api_key' => self::KEY_B));
+
+		self::assertSame(array(Board::KEY, Board::GATEWAY), $this->keyAndAddress(), 'the key works: it can take the text back');
+		self::assertStringContainsString($this->board->language->lang('MINOS_ERROR_KEY_RELAYED'), $this->template->vars['ERROR_MSG']);
+	}
+
+	/**
 	 * The other way round: a request that still has an earlier refusal in its configuration records
 	 * the new one, so a key that is gone does not lock the administrator out.
 	 */
