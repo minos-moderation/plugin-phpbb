@@ -244,13 +244,14 @@ final class WithdrawalTest extends ReportCase
 		$this->asModerator();
 		$this->restore($id);
 		$board = $this->board;
+		$now = time();
 		// The consent is taken back while the report's request is in the gateway's hands.
-		$this->gateway->script[] = static function () use ($board) {
-			$board->another_process()->reporter->withdraw_all(time());
+		$this->gateway->script[] = static function () use ($board, $now) {
+			$board->another_process()->reporter->withdraw_all($now);
 			return self::counted();
 		};
 
-		$this->cron();
+		$this->cron($now);
 
 		self::assertSame(array("REP(phpbb:{$id}+TEXT)", 'WD(all)'), $this->trace(), 'no later run is needed: the extension may be disabled by then');
 		self::assertSame(array(), $this->board->report_queue->open_withdrawals());

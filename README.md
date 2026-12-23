@@ -453,16 +453,14 @@ komunikat na każdej stronie panelu, aż zapiszesz ustawienia rozszerzenia. Wyco
 zastąpionego klucza, pod którym nie wysłano żadnego tekstu, niczego nie obejmuje i kończy się razem z
 kluczem (wpis w dzienniku błędów podaje samą liczbę).
 
-Tylko jedna odpowiedź zdejmuje blokadę bez potwierdzenia: `401` z kodem bramy `brak_klucza` na
-wycofanie (brama nie zna klucza, np. unieważniony) — takie wycofanie nie zostanie potwierdzone pod
-żadnym kluczem, więc zmiana klucza **nie jest wtedy blokowana**; wycofanie zostaje widoczne na
-stronie ustawień z komunikatem, że teksty przekazane pod tym kluczem trzeba wycofać u operatora
-bramy. Nie zdejmuje jej `403` (`nie_ta_powierzchnia`), `401` spoza bramy (serwer pośredniczący,
-zapora, HTML, inny kod) ani błąd serwera, a tekst, który wyszedł pod tym kluczem po pierwszej
-odmowie `brak_klucza`, zakłada ją z powrotem (chwila pierwszej odmowy jest zapamiętana na stałe,
-niezależnie od późniejszych odpowiedzi; odniesieniem jest najwcześniejsza odmowa spośród otwartych
-wycofań wszystkiego dla tego klucza). Gdy klucz został odrzucony, a potem zadziałał (został
-przywrócony), blokada trwa do potwierdzenia wycofania wszystkiego. Zgodę wyłącza się dopiero po
+**Unieważniony klucz możesz zmienić od razu.** Blokadę zdejmuje bez potwierdzenia tylko jedna
+odpowiedź: pierwsze `401` z kodem bramy `brak_klucza` (brama nie zna klucza) na wycofanie, a przy
+włączonej zgodzie na post albo zgłoszenie. Wycofanie dla starego klucza zostaje wtedy w kolejce i
+idzie do swojego końca (30 dni, patrz „Zadanie cron”), a panel mówi, że teksty przekazane pod tym
+kluczem trzeba wycofać u operatora bramy. Blokady nie zdejmuje `403` (`nie_ta_powierzchnia`), `401`
+spoza bramy (serwer pośredniczący, zapora, HTML, inny kod) ani błąd serwera, a jeśli po odmowie klucz
+znów zadziała (wyjdzie pod nim tekst, a przy włączonej zgodzie także: brama przyjmie post), blokada
+wraca i trwa do potwierdzenia wycofania wszystkiego. Zgodę wyłącza się dopiero po
 zakolejkowaniu jej wycofania: gdy zapis się nie powiedzie, zgoda zostaje włączona, a ponowny zapis
 ponawia próbę.
 

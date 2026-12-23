@@ -336,7 +336,7 @@ class acp
 
 	/**
 	 * Whether a key is being replaced that texts were relayed under, with no confirmed
-	 * withdrawal of them yet.
+	 * withdrawal of them yet, and that the gateway has not said it does not know.
 	 *
 	 * @param string $new_key The key the form carries ('' keeps the current one).
 	 * @return bool
@@ -344,8 +344,10 @@ class acp
 	protected function key_is_replaced($new_key)
 	{
 		$current = $this->settings->key_fingerprint();
+		$error = $this->settings->last_error();
+		$refused_at = ($error !== null && $error['status'] === 401 && $error['code'] === report_store::REVOKED) ? $error['time'] : 0;
 		return $new_key !== '' && $current !== '' && !hash_equals($current, hash('sha256', $new_key))
-			&& $this->reports->texts_relayed_under($current);
+			&& $this->reports->texts_relayed_under($current, $refused_at);
 	}
 
 	/**

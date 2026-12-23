@@ -502,10 +502,12 @@ class report_store
 	 * that key since: such a key must not be replaced, because only it can take the text back at
 	 * the review.
 	 *
-	 * @param string $key_fp The key's fingerprint.
+	 * @param string $key_fp     The key's fingerprint.
+	 * @param int    $refused_at When the gateway last said of a post or a report that it does not
+	 *     know the key, and has accepted nothing since; 0 for never.
 	 * @return bool
 	 */
-	public function texts_relayed_under($key_fp)
+	public function texts_relayed_under($key_fp, $refused_at = 0)
 	{
 		$fp = self::fingerprint($key_fp);
 		$relayed = $this->relayed();
@@ -513,20 +515,20 @@ class report_store
 		{
 			return false;
 		}
-		// A key the gateway says is not a key (`401` with the gateway's own `brak_klucza`) cannot
-		// confirm its withdrawal ever: the lock would hold the administrator out for good.
-		// Nothing else releases it - not a `403` (`nie_ta_powierzchnia`), not a `401` that is not
-		// the gateway's (a proxy, a firewall, HTML): that fails closed. The reference is the
-		// EARLIEST refusal of any open withdrawal of everything for the key, whatever it answers
-		// now (a later withdrawal of the same key is refused later, and a text that left between
-		// them must keep the lock), and a text that left under the key after it locks again. The
-		// withdrawals stay open and visible; the README sends the administrator to the gateway's
-		// operator.
-		$result = $this->db->sql_query('SELECT MIN(refused_at) AS first_at, SUM(CASE WHEN http_status = 401 AND error_code = \'' . self::REVOKED . '\' THEN 1 ELSE 0 END) AS revoked FROM ' . $this->withdrawals . "
+		// A key the gateway says is not a key (`401` with the gateway's own `brak_klucza`) may be
+		// revoked: the administrator can enter a new one at once, and the withdrawal goes on to its
+		// end ({@see end_replaced}). Nothing else releases it - not a `403` (`nie_ta_powierzchnia`),
+		// not a `401` that is not the gateway's (a proxy, a firewall, HTML): that fails closed. The
+		// reference is the EARLIEST refusal of any open withdrawal of everything for the key,
+		// whatever was answered since; a text that left under the key after it shows that the key
+		// works, and locks again. Without such a withdrawal (the consent stands) it is the refusal of
+		// a post or a report.
+		$result = $this->db->sql_query('SELECT MIN(refused_at) AS first_at FROM ' . $this->withdrawals . "
 			WHERE scope = '" . self::ALL . "' AND status = '" . self::QUEUED . "' AND key_fp = '" . $fp . "' AND refused_at > 0");
 		$row = $this->db->sql_fetchrow($result);
 		$this->db->sql_freeresult($result);
-		return !($row && (int) $row['revoked'] > 0 && $relayed[$fp] <= (int) $row['first_at']);
+		$first = ($row && (int) $row['first_at'] > 0) ? (int) $row['first_at'] : (int) $refused_at;
+		return $relayed[$fp] > $first;
 	}
 
 	/**
@@ -643,9 +645,7 @@ class report_store
 		// `refused_at` is the FIRST time the gateway said `brak_klucza` and is never reset: it is
 		// set only by that answer and only while it is 0, whatever the retries in between answer
 		// (a `503`, no answer, a `403`, a `401` that is not the gateway's). A text that left after
-		// it is newer than it for good, so the lock holds whenever the current answer is
-		// `brak_klucza` again ({@see texts_relayed_under}, which also needs that answer: a stale
-		// `refused_at` releases nothing).
+		// it is newer than it for good, and locks the key again ({@see texts_relayed_under}).
 		$revoked = ((int) $http_status === 401 && self::code($error_code) === self::REVOKED);
 		$this->db->sql_query('UPDATE ' . $this->withdrawals . ' SET '
 			. ($revoked ? 'refused_at = CASE WHEN refused_at > 0 THEN refused_at ELSE ' . (int) $now . ' END, ' : '')

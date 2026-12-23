@@ -267,6 +267,13 @@ class report_sender
 			}
 			try
 			{
+				$now = $this->reader->read();
+				if ($now->key_fingerprint() !== $live->key_fingerprint() || $now->gateway_url() !== $live->gateway_url())
+				{
+					// Another key or gateway meanwhile (R5): the next run begins with it.
+					$this->reports->release_withdrawal($withdrawal);
+					break;
+				}
 				$result = $this->send_withdrawal($withdrawal, $live, false);
 			}
 			catch (\Throwable $e)
