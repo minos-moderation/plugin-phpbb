@@ -209,12 +209,18 @@ final class RelayedRecordTest extends ReportCase
 	}
 
 	/**
-	 * A `200` that does not say `wycofano` is a proxy's page, not a confirmation.
+	 * A `200` without the contract's `wycofano: true` is no confirmation.
+	 *
+	 * @testWith ["<html>Zaloguj się</html>"]
+	 *           ["{}"]
+	 *           ["{\"wycofano\":false}"]
+	 *           ["{\"wycofano\":\"tak\"}"]
+	 *           ["{\"wycofano\":1}"]
 	 */
-	public function testOnlyTheGatewaysOwnConfirmationEndsAWithdrawal(): void
+	public function testOnlyTheGatewaysOwnConfirmationEndsAWithdrawal(string $body): void
 	{
 		$this->board->reporter->withdraw_all(time());
-		$this->gateway->script[] = array('status' => 200, 'body' => '<html>Zaloguj się</html>');
+		$this->gateway->script[] = array('status' => 200, 'body' => $body);
 
 		$this->cron();
 

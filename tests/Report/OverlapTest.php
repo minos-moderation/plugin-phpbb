@@ -78,6 +78,28 @@ final class OverlapTest extends ReportCase
 	}
 
 	/**
+	 * A report that goes on without its text holds none while it is on its way: a withdrawal asked
+	 * for then need not wait for it.
+	 */
+	public function testAReportThatGoesWithoutItsTextHoldsNoneOnItsWay(): void
+	{
+		list(, $second) = $this->whileTheFirstIsSent(static function (Board $other) {
+			$other->settings->set_consent(false);
+		});
+		$this->gateway->script[] = function () use ($second) {
+			$report = $this->reports($second)[0];
+			self::assertSame(array('sending', '', '0'), array($report['status'], $report['assessed_text'], $report['text_sent']));
+			self::assertFalse($this->board->report_queue->text_in_flight(time()));
+			return self::counted();
+		};
+
+		$this->cron();
+
+		self::assertSame(array(), $this->board->log->of('LOG_MINOS_ROW_FAILED'));
+		self::assertCount(2, $this->sentReports());
+	}
+
+	/**
 	 * @return array<string,array{0:callable}>
 	 */
 	public static function changesThatStopTheRun(): array
