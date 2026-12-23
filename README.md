@@ -406,7 +406,7 @@ przechowywania, chyba że zgoda zostanie wycofana, zanim klucz zostanie unieważ
 **Dane w forum.** Zgłoszenia czekające na wysłanie są w tabeli rozszerzenia
 `minos_reports` (z tekstem, jeśli jest zgoda), wycofania — w `minos_withdrawals`, a zapis, że pod
 kluczem wysłano tekst (odcisk SHA-256 klucza, numer zgłoszenia i chwila, bez treści) — w
-`minos_relayed`, do potwierdzenia wycofania wszystkiego pod tym kluczem. Zgłoszenie jest
+`minos_relayed`, do potwierdzenia albo zakończenia wycofania wszystkiego pod tym kluczem. Zgłoszenie jest
 usuwane 30 dni po utworzeniu, także niewysłane i z tekstem (także przy wyłączonym
 ocenianiu); po przyjęciu zgłoszenia przez bramę jego tekst jest usuwany od razu.
 
@@ -432,6 +432,10 @@ pojedynczych postów. Zgodę wyłączoną poza stroną ustawień (w bazie danych
 `config:set`, przez przywrócenie kopii) cofa najbliższy przebieg zadania cron: usuwa czekające
 teksty i wysyła wycofanie pod każdym kluczem, pod którym wysłano tekst.
 
+Wycofanie, którego brama nie potwierdziła, które czeka na inny klucz albo zakończyło się bez
+potwierdzenia, trafia do dziennika błędów i jest widoczne **na każdej stronie panelu
+administracji**, z kodem odpowiedzi i z tym, co zostało do zrobienia (nigdy z kluczem ani z tekstem).
+
 **Przed zmianą klucza wycofaj zgodę.** Klucz wycofuje tylko zgłoszenia, które sam wysłał, więc
 wycofanie jest wysyłane wyłącznie pod kluczem, dla którego je zakolejkowano (rozszerzenie
 przechowuje jego odcisk SHA-256, nigdy sam klucz). Dopóki pod obecnym kluczem wysłano tekst, a
@@ -439,10 +443,15 @@ wycofanie wszystkiego pod tym kluczem nie zostało potwierdzone, strona ustawie�
 klucza**: wyłącz zgodę, poczekaj na potwierdzenie bramy, dopiero potem zmień klucz. Zgłoszenie,
 które brama odrzuciła własnym kodem błędu albo policzyła bez przekazania tekstu (`odrzucone`,
 `wylaczone`), nie blokuje klucza: tekst nie trafił do recenzji. Gdyby klucz
-został zmieniony poza stroną ustawień, wycofanie czeka na swój klucz, a strona ustawień mówi o
-tym — przywróć poprzedni klucz, a zostanie wysłane. Wycofanie dla zastąpionego klucza, pod którym
-nie wysłano żadnego tekstu, niczego nie obejmuje i kończy się razem z kluczem (wpis w dzienniku
-błędów podaje samą liczbę).
+został zmieniony albo usunięty poza stroną ustawień (w bazie danych, w konsoli, przez przywrócenie
+kopii), rozszerzenie samo zakolejkuje wycofanie wszystkiego dla poprzedniego klucza — także przy
+włączonej zgodzie, która dotyczy już nowego klucza — i powie o tym w panelu: przywróć poprzedni
+klucz, a wycofanie zostanie wysłane. **Jeśli klucz nie wróci przez 30 dni od chwili, w której
+rozszerzenie zauważyło zmianę, wycofanie kończy się bez potwierdzenia**: teksty zostają u recenzenta
+do końca jego okresu przechowywania, chyba że usunie je operator bramy. Mówi o tym dziennik błędów i
+komunikat na każdej stronie panelu, aż zapiszesz ustawienia rozszerzenia. Wycofanie dla
+zastąpionego klucza, pod którym nie wysłano żadnego tekstu, niczego nie obejmuje i kończy się razem z
+kluczem (wpis w dzienniku błędów podaje samą liczbę).
 
 Tylko jedna odpowiedź zdejmuje blokadę bez potwierdzenia: `401` z kodem bramy `brak_klucza` na
 wycofanie (brama nie zna klucza, np. unieważniony) — takie wycofanie nie zostanie potwierdzone pod
@@ -488,13 +497,14 @@ wpisy 30 dni po rozstrzygnięciu — także wtedy, gdy ocenianie jest wyłączon
 z wpisem znika wszystko, co rozszerzenie przechowuje o poście: werdykt bramy z wersją, kategoriami
 i sygnałem `wsparcie`, zamaskowany tekst od bramy, oryginał zamaskowanego postu, skróty
 (MD5) wysłanego i opublikowanego tekstu, kod błędu oraz stan i czasy oceny. Zgłoszenia błędnych werdyktów (też te z tekstem, który czekał na wysłanie) są usuwane 30 dni po utworzeniu, a
-potwierdzone wycofania — 30 dni po potwierdzeniu; niepotwierdzone wycofanie czeka dalej (próba co
-godzinę), a zapominane jest tylko wtedy, gdy nic już nie może zrobić: wycofanie (wszystkiego albo
-jednego postu), które brama odrzuca jako nieznany klucz (`401` `brak_klucza`), po 30 dniach od
-pierwszej takiej odmowy, i wycofanie dla zastąpionego klucza, pod którym nie wysłano żadnego
-tekstu (gdy klucz usunięto, a nowego nie ma — po 30 dniach). Oba trafiają do dziennika błędów jako
-sama liczba, bez klucza. Wycofanie dla innego klucza niż obecny, pod którym wysłano tekst, zostaje
-zawsze, dopóki klucz nie wróci. Wpisy w dzienniku
+potwierdzone wycofania — 30 dni po potwierdzeniu. Niepotwierdzone wycofanie czeka dalej (próba co
+godzinę); bez potwierdzenia kończy się tylko wtedy, gdy nikt już nie może go potwierdzić: gdy brama
+nadal nie zna klucza (`401` `brak_klucza`) 30 dni po pierwszej takiej odmowie — każda inna ostatnia
+odpowiedź znaczy, że potwierdzenie może jeszcze przyjść — albo 30 dni po zauważeniu, że forum nie ma
+już tego klucza. Wycofanie dla klucza, którego forum już nie ma i pod którym nie wysłano żadnego
+tekstu, kończy się od razu. Wszystkie trafiają do dziennika błędów jako sama liczba, bez klucza. Zapis,
+że pod kluczem wysłano tekst, nie znika po 30 dniach: zostaje do potwierdzenia albo zakończenia
+wycofania wszystkiego. Wpisy w dzienniku
 moderatorów phpBB (temat postu, decyzja rozszerzenia, sygnał `wsparcie`) i zgłoszenia
 rozszerzenia w panelu moderatora (z kopią postu, którą phpBB zachowuje przy każdym
 zgłoszeniu) zostają: to rejestry forum, przechowywane według zasad forum. Na forach o małym

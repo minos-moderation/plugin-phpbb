@@ -10,7 +10,6 @@
 
 namespace minos\moderation;
 
-use minos\moderation\cron\sweeper;
 use minos\moderation\service\curl_transport;
 use minos\moderation\service\report_sender;
 use minos\moderation\service\report_store;
@@ -205,7 +204,7 @@ class ext extends \phpbb\extension\base
 			{
 				return !$deleting || $sender->withdraw_unrecorded($live);
 			}
-			$sender->prepare_withdrawals(sweeper::RETENTION_S);
+			$sender->prepare_withdrawals();
 			if (!$deleting && $record && !$live->consent() && !$store->anything_to_withdraw())
 			{
 				return true;

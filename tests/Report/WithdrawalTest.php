@@ -171,6 +171,7 @@ final class WithdrawalTest extends ReportCase
 
 		self::assertCount(1, $this->sentWithdrawals());
 
+		$this->board->report_queue->mark_relayed(1, time(), $this->board->settings->key_fingerprint());
 		$this->board->reporter->withdraw_all(time());
 		$this->board->configure(array(), array(settings::API_KEY => ''));
 		$this->cron(time() + 5);
@@ -280,7 +281,7 @@ final class WithdrawalTest extends ReportCase
 		self::assertSame(array(), $this->board->report_queue->open_withdrawals());
 	}
 
-	public function testAConfirmedWithdrawalIsForgottenAfterThirtyDaysAnUnconfirmedOneNever(): void
+	public function testAConfirmedWithdrawalIsForgottenAfterThirtyDaysAnUnconfirmedOneNotForItsAge(): void
 	{
 		$this->board->reporter->withdraw_all(time());
 		$this->gateway->refuse(503, 'wycofanie_niedostepne', 30);

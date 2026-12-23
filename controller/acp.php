@@ -162,6 +162,7 @@ class acp
 				if (!$errors)
 				{
 					$saved = true;
+					$this->settings->forget_withdrawal_ended((int) $this->request->variable('minos_withdrawal_ended', 0));
 					if ($this->settings->leaving_interrupted(time()))
 					{
 						// The administrator goes on using the extension: the reports may leave again.
@@ -231,6 +232,7 @@ class acp
 			'MINOS_LAST_ERROR_EXPLAIN' => ($last_error !== null) ? self::escape($this->language->lang('MINOS_LAST_ERROR_EXPLAIN_' . strtoupper($last_error['route']))) : '',
 			'MINOS_LAST_ERROR_HELP' => ($last_error !== null) ? self::escape($this->error_help($last_error['code'])) : '',
 			'MINOS_LAST_ERROR_TIME' => ($last_error !== null) ? $this->user->format_date($last_error['time']) : '',
+			'MINOS_WITHDRAWAL_ENDED' => $this->settings->withdrawal_ended(),
 			'S_MINOS_CONSENT'       => $this->settings->consent(),
 			'S_MINOS_TEXT_LOST'     => $text_lost > 0,
 			'MINOS_TEXT_LOST'       => ($text_lost > 0) ? self::escape($this->language->lang('MINOS_TEXT_LOST', $this->user->format_date($text_lost))) : '',

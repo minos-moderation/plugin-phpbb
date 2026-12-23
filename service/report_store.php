@@ -23,7 +23,8 @@ namespace minos\moderation\service;
  * when it was queued; the consent is read again when it is sent (R3). A report is forgotten
  * 30 days after it was queued, whatever its state (A8).
  *
- * A withdrawal is `queued` until the gateway's `200` (`done`); nothing but that ends it (R6).
+ * A withdrawal is `queued` until the gateway's `200` (`done`); without one it ends only when it
+ * covers nothing, or 30 days after its key was lost ({@see END_S}, R6).
  * Neither queue is ever emptied by a switch, a restart or a failing row.
  *
  * Another process may change every row while this one waits for the gateway, so nothing is
@@ -46,6 +47,15 @@ class report_store
 
 	/** The gateway's code for a key it does not know (`401`). */
 	const REVOKED = 'brak_klucza';
+
+	/**
+	 * Seconds after which a withdrawal nobody can confirm ends unconfirmed (R6): from the first
+	 * time the gateway did not know its key, or from the moment the key was found replaced.
+	 */
+	const END_S = 2592000;
+
+	/** The label of a withdrawal confirmed while a text was on its way: it is asked for again. */
+	const ERROR_IN_FLIGHT = 'tekst_w_drodze';
 
 	/** Seconds after which a report left `sending` is taken as lost with its request. */
 	const STALE_S = 120;
@@ -397,7 +407,32 @@ class report_store
 	public function withdraw_relayed($now)
 	{
 		$this->db->sql_query('UPDATE ' . $this->reports . " SET assessed_text = '' WHERE assessed_text <> ''");
-		$keys = $this->relayed();
+		$this->queue_for_keys($this->relayed(), $now);
+	}
+
+	/**
+	 * While the consent is on: a key that is not the forum's any more (another one replaced it, or
+	 * it was cleared) has left, so what it relayed is withdrawn under it too. The consent stands,
+	 * so the texts that wait stay.
+	 *
+	 * @param string $key_fp The current key's fingerprint, '' for none.
+	 * @param int    $now    Unix seconds.
+	 * @return void
+	 */
+	public function withdraw_replaced($key_fp, $now)
+	{
+		$this->queue_for_keys(array_diff_key($this->relayed(), array(self::fingerprint($key_fp) => 0)), $now);
+	}
+
+	/**
+	 * Queues a withdrawal of everything for each key that has none open.
+	 *
+	 * @param array<string,int> $keys Keyed by the key's fingerprint.
+	 * @param int               $now  Unix seconds.
+	 * @return void
+	 */
+	protected function queue_for_keys(array $keys, $now)
+	{
 		foreach ($keys ? $this->open_withdrawals() : array() as $row)
 		{
 			if ($row['scope'] === self::ALL)
@@ -556,6 +591,18 @@ class report_store
 	}
 
 	/**
+	 * Gives a claimed withdrawal back unsent: it waits as it did.
+	 *
+	 * @param array<string,mixed> $withdrawal The withdrawal, as it was before the claim.
+	 * @return void
+	 */
+	public function release_withdrawal(array $withdrawal)
+	{
+		$this->db->sql_query('UPDATE ' . $this->withdrawals . ' SET attempts = attempts - 1, retry_at = ' . (int) $withdrawal['retry_at'] . '
+			WHERE withdrawal_id = ' . (int) $withdrawal['withdrawal_id'] . " AND status = '" . self::QUEUED . "' AND attempts > 0");
+	}
+
+	/**
 	 * What a withdrawal of everything sent now covers: every withdrawal queued, and every text
 	 * recorded as relayed, so far. By row id, not by time: a text may leave in the same second.
 	 *
@@ -687,8 +734,8 @@ class report_store
 	/**
 	 * Forgets what is old (A8): every report queued before a moment - one that still holds a
 	 * text included, sent or not - and the withdrawals that were confirmed before it. A
-	 * withdrawal that is not confirmed yet is not forgotten here ({@see drop_undeliverable} drops
-	 * those of a key the gateway does not know, {@see drop_void} those that cover nothing). The
+	 * withdrawal that is not confirmed yet is not forgotten here ({@see end_replaced} and
+	 * {@see end_refused} end those nobody can confirm, {@see drop_void} those that cover nothing). The
 	 * record that a text left under a key stays: only its withdrawal ends it.
 	 *
 	 * @param int $cutoff Unix seconds.
@@ -703,47 +750,107 @@ class report_store
 	}
 
 	/**
-	 * Forgets the open withdrawals that can never be delivered (a deliberate narrowing of R6's
-	 * "never dropped", recorded in the R6 row of `docs/development.md`): one the gateway refuses
-	 * as an unknown key (`401`, `brak_klucza`), of either scope, 30 days after it FIRST did - not
-	 * after it was queued: a gateway that was down for a month must not make the first refusal
-	 * the last. No key can send it, and what it would take back is past the retention. With one
-	 * of everything goes the record of the texts that left before that refusal.
+	 * Notes when the key of an open withdrawal was first found not to be the forum's, and forgets
+	 * it when that key is back: the withdrawal goes under it again.
 	 *
-	 * @param int $cutoff Unix seconds.
-	 * @return array<string,int> Rows dropped by scope (`all`, `id`): the counts to be logged,
-	 *     never a key or a fingerprint.
+	 * @param string $key_fp The current key's fingerprint, '' for none.
+	 * @param int    $now    Unix seconds.
+	 * @return int Withdrawals whose key is newly found gone.
 	 */
-	public function drop_undeliverable($cutoff)
+	public function mark_replaced($key_fp, $now)
 	{
-		$dropped = array(self::ALL => 0, self::ONE => 0);
-		$rows = $this->select($this->withdrawals, "status = '" . self::QUEUED . "' AND key_fp <> '' AND http_status = 401
-			AND error_code = '" . self::REVOKED . "' AND refused_at > 0 AND refused_at < " . (int) $cutoff, 'withdrawal_id', 'withdrawal_id', 1000);
-		foreach ($rows as $id => $row)
-		{
-			$scope = ($row['scope'] === self::ALL) ? self::ALL : self::ONE;
-			$this->db->sql_query('DELETE FROM ' . $this->withdrawals . ' WHERE withdrawal_id = ' . (int) $id);
-			$dropped[$scope]++;
-			if ($scope === self::ALL)
-			{
-				$this->db->sql_query('DELETE FROM ' . $this->relayed . " WHERE key_fp = '" . self::fingerprint($row['key_fp']) . "'
-					AND relayed_at <= " . (int) $row['refused_at']);
-			}
-		}
-		return $dropped;
+		$current = self::fingerprint($key_fp);
+		$this->db->sql_query('UPDATE ' . $this->withdrawals . " SET key_gone_at = 0 WHERE key_gone_at > 0 AND key_fp = '" . $current . "'");
+		$this->db->sql_query('UPDATE ' . $this->withdrawals . ' SET key_gone_at = ' . (int) $now . "
+			WHERE status = '" . self::QUEUED . "' AND key_gone_at = 0 AND key_fp <> '' AND key_fp <> '" . $current . "'");
+		return (int) $this->db->sql_affectedrows();
 	}
 
 	/**
-	 * Drops the open withdrawals of a key that another one has replaced and under which no text
-	 * is on record: there is nothing to take back, and no key left to ask with. One of a key with
-	 * a text keeps waiting for that key. With no key set the same key may come back, so the
-	 * withdrawal waits for it until the cutoff.
+	 * Ends, unconfirmed, the open withdrawals whose key is not the forum's any more, 30 days after
+	 * it was found gone or after the gateway FIRST said that it does not know it (`401`,
+	 * `brak_klucza`), whichever comes first: nothing can send them, and the key had that long to
+	 * come back.
 	 *
 	 * @param string $key_fp The current key's fingerprint, '' for none.
 	 * @param int    $cutoff Unix seconds.
+	 * @return array<string,int> Rows ended by scope (`all`, `id`): the counts to be told, never a
+	 *     key or a fingerprint.
+	 */
+	public function end_replaced($key_fp, $cutoff)
+	{
+		$ended = array(self::ALL => 0, self::ONE => 0);
+		foreach ($this->select($this->withdrawals, "status = '" . self::QUEUED . "' AND key_fp <> '' AND key_fp <> '" . self::fingerprint($key_fp) . "'
+			AND ((key_gone_at > 0 AND key_gone_at < " . (int) $cutoff . ') OR (' . self::is_refused() . ' AND refused_at < ' . (int) $cutoff . '))',
+			'withdrawal_id', 'withdrawal_id', 1000) as $row)
+		{
+			$gone = (int) $row['key_gone_at'];
+			$ended[($row['scope'] === self::ALL) ? self::ALL : self::ONE] += $this->end_withdrawal($row,
+				max((int) $row['refused_at'], ($gone < (int) $cutoff) ? $gone : 0));
+		}
+		return $ended;
+	}
+
+	/**
+	 * Ends, unconfirmed, a withdrawal under the forum's own key that the gateway has just refused
+	 * as an unknown key once more, 30 days after it FIRST did - not after it was queued (a gateway
+	 * that was down for a month must not make the first refusal the last), and only on such an
+	 * answer: while the forum has the key, any other one means that a `200` may still come.
+	 *
+	 * @param int $id     The withdrawal.
+	 * @param int $cutoff Unix seconds.
+	 * @return array<string,int> As {@see end_replaced}.
+	 */
+	public function end_refused($id, $cutoff)
+	{
+		$ended = array(self::ALL => 0, self::ONE => 0);
+		foreach ($this->select($this->withdrawals, 'withdrawal_id = ' . (int) $id . " AND status = '" . self::QUEUED . "'
+			AND " . self::is_refused() . ' AND refused_at <= ' . (int) $cutoff, 'withdrawal_id', 'withdrawal_id', 1) as $row)
+		{
+			$ended[($row['scope'] === self::ALL) ? self::ALL : self::ONE] += $this->end_withdrawal($row, (int) $row['refused_at']);
+		}
+		return $ended;
+	}
+
+	/**
+	 * The condition of a withdrawal the gateway answered last that it does not know its key.
+	 *
+	 * @return string
+	 */
+	protected static function is_refused()
+	{
+		return "http_status = 401 AND error_code = '" . self::REVOKED . "' AND refused_at > 0";
+	}
+
+	/**
+	 * Deletes one open withdrawal nobody can confirm; with one of everything goes the record of
+	 * the texts its key relayed up to a moment. One of a single item says nothing about the others.
+	 *
+	 * @param array<string,mixed> $row   The withdrawal.
+	 * @param int                 $until Unix seconds.
+	 * @return int 1, or 0 when it is not open any more.
+	 */
+	protected function end_withdrawal(array $row, $until)
+	{
+		$this->db->sql_query('DELETE FROM ' . $this->withdrawals . ' WHERE withdrawal_id = ' . (int) $row['withdrawal_id'] . " AND status = '" . self::QUEUED . "'");
+		$ended = (int) $this->db->sql_affectedrows();
+		if ($ended > 0 && $row['scope'] === self::ALL && $this->relayed !== '')
+		{
+			$this->db->sql_query('DELETE FROM ' . $this->relayed . " WHERE key_fp = '" . self::fingerprint($row['key_fp']) . "'
+				AND relayed_at <= " . (int) $until);
+		}
+		return $ended;
+	}
+
+	/**
+	 * Drops the open withdrawals of a key that is not the forum's any more (another one replaced
+	 * it, or it was cleared) and under which no text is on record: there is nothing to take back.
+	 * One of a key with a text keeps waiting for that key ({@see end_replaced}).
+	 *
+	 * @param string $key_fp The current key's fingerprint, '' for none.
 	 * @return int Rows dropped.
 	 */
-	public function drop_void($key_fp, $cutoff)
+	public function drop_void($key_fp)
 	{
 		$dropped = 0;
 		if ($this->relayed === '')
@@ -756,13 +863,49 @@ class report_store
 		foreach ($this->open_withdrawals() as $id => $row)
 		{
 			$fp = (string) $row['key_fp'];
-			if ($fp !== '' && $fp !== $current && !isset($relayed[$fp]) && ($current !== '' || (int) $row['created_at'] < (int) $cutoff))
+			if ($fp !== '' && $fp !== $current && !isset($relayed[$fp]))
 			{
 				$this->db->sql_query('DELETE FROM ' . $this->withdrawals . ' WHERE withdrawal_id = ' . (int) $id);
 				$dropped++;
 			}
 		}
 		return $dropped;
+	}
+
+	/**
+	 * What every ACP page has to say about the open withdrawals. Never an SQL error: with the
+	 * files of another version than the tables, the administrator still needs the extension
+	 * manager.
+	 *
+	 * @param string $key_fp The current key's fingerprint, '' for none.
+	 * @return array{code:string,waiting:int,refused:int} Why the last one under the current key
+	 *     failed ('' for none that did); how many wait for another key; and how many of another
+	 *     key the gateway does not know.
+	 */
+	public function withdrawal_troubles($key_fp)
+	{
+		$current = self::fingerprint($key_fp);
+		$troubles = array('code' => '', 'waiting' => 0, 'refused' => 0);
+		$this->db->sql_return_on_error(true);
+		$result = $this->db->sql_query_limit('SELECT key_fp, http_status, error_code FROM ' . $this->withdrawals . " WHERE status = '" . self::QUEUED . "' ORDER BY withdrawal_id", 1000);
+		while ($result !== false && $row = $this->db->sql_fetchrow($result))
+		{
+			$code = (string) $row['error_code'];
+			if ((string) $row['key_fp'] !== '' && (string) $row['key_fp'] !== $current)
+			{
+				$troubles[((int) $row['http_status'] === 401 && $code === self::REVOKED) ? 'refused' : 'waiting']++;
+			}
+			else if ($code !== '' && $code !== self::ERROR_IN_FLIGHT)
+			{
+				$troubles['code'] = $code;
+			}
+		}
+		if ($result !== false)
+		{
+			$this->db->sql_freeresult($result);
+		}
+		$this->db->sql_return_on_error(false);
+		return $troubles;
 	}
 
 	/**

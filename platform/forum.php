@@ -1129,8 +1129,32 @@ class forum
 	}
 
 	/**
-	 * Writes into the error log that withdrawals of consent that could never do anything were
-	 * forgotten: how many and of which scope only, never a key, a fingerprint or an id.
+	 * Writes into the error log that the gateway did not confirm a withdrawal of consent and it is
+	 * sent again: the answer's code only.
+	 *
+	 * @param string $code The code, or the extension's own label (`network`, `http_502`).
+	 * @return void
+	 */
+	public function log_withdrawal_unconfirmed($code)
+	{
+		$this->log->add('critical', ANONYMOUS, '', 'LOG_MINOS_WITHDRAWAL_UNCONFIRMED', false, array((string) $code));
+	}
+
+	/**
+	 * Writes into the error log that withdrawals of consent wait for a key that is not the forum's
+	 * any more: how many.
+	 *
+	 * @param int $count How many.
+	 * @return void
+	 */
+	public function log_withdrawals_waiting($count)
+	{
+		$this->log->add('critical', ANONYMOUS, '', 'LOG_MINOS_WITHDRAWALS_WAITING', false, array((int) $count));
+	}
+
+	/**
+	 * Writes into the error log that withdrawals of consent nobody can confirm ended unconfirmed:
+	 * how many and of which scope only, never a key, a fingerprint or an id.
 	 *
 	 * @param int    $count How many.
 	 * @param string $scope `all` or `id`.
@@ -1143,7 +1167,7 @@ class forum
 
 	/**
 	 * Writes into the error log that withdrawals of consent that cover nothing were dropped: no
-	 * text left under their key, and another key has replaced it.
+	 * text left under their key, and it is not the forum's any more.
 	 *
 	 * @param int $count How many.
 	 * @return void

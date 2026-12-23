@@ -170,7 +170,7 @@ final class ReviewFixesTest extends ReportCase
 		self::assertSame(self::KEY_B, $this->sentWithdrawals()[0]['request']['headers']['X-Gateway-Key']);
 	}
 
-	public function testAWithdrawalForAnotherKeyThatMayStillBeGoodIsNeverForgotten(): void
+	public function testAWithdrawalForAnotherKeyIsNotForgottenForItsAge(): void
 	{
 		$now = time();
 		$old = hash('sha256', Board::KEY);
@@ -233,6 +233,7 @@ final class ReviewFixesTest extends ReportCase
 		$this->cron($now + 5);
 		self::assertCount(1, $this->board->report_queue->open_withdrawals());
 
+		$this->gateway->refuse(401, 'brak_klucza');
 		$this->cron($now + 31 * 86400);
 
 		self::assertSame(array(), $this->board->report_queue->open_withdrawals());

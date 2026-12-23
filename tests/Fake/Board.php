@@ -9,6 +9,7 @@ use minos\moderation\event\listener;
 use minos\moderation\migrations\install_schema;
 use minos\moderation\migrations\queue_notice;
 use minos\moderation\migrations\relayed_texts;
+use minos\moderation\migrations\replaced_keys;
 use minos\moderation\migrations\report_queue;
 use minos\moderation\migrations\support_signal;
 use minos\moderation\migrations\verdict_times;
@@ -671,7 +672,7 @@ class Board
 				$this->db->pdo->exec('CREATE INDEX ' . $table . '_' . $name . ' ON ' . $table . ' (' . implode(', ', (array) $key[1]) . ')');
 			}
 		}
-		foreach (array(verdict_times::class, queue_notice::class, support_signal::class, report_queue::class, relayed_texts::class) as $class)
+		foreach (array(verdict_times::class, queue_notice::class, support_signal::class, report_queue::class, relayed_texts::class, replaced_keys::class) as $class)
 		{
 			$later = new $class(new \phpbb\config\config(), $this->db, null, './', 'php', self::PREFIX);
 			$changes = $later->update_schema();

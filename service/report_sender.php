@@ -34,7 +34,7 @@ use minos\moderation\platform\forum;
  * A text that left counts as relayed from the moment before its request, with an answer or
  * without one; only the gateway's own refusal, or an outcome that says so, takes that back.
  *
- * A withdrawal is never dropped (R6): the same retries, until a `200` that says `wycofano`; a
+ * A withdrawal is not dropped while somebody can confirm it (R6): the same retries, until a `200` that says `wycofano`; a
  * `4xx` other than `429` is logged and told to the administrator, and the withdrawal stays
  * queued (tried again hourly) until the configuration is mended. A withdrawal is sent only under
  * the key it was queued for (a fingerprint of it is stored, never the key): under another key it
@@ -62,9 +62,6 @@ class report_sender
 
 	/** `przekazanie`: the text is not at the review. */
 	const NOT_RELAYED = array('bez_tresci', 'wylaczone', 'odrzucone');
-
-	/** The label of a withdrawal confirmed while a text was on its way: it is asked for again. */
-	const ERROR_IN_FLIGHT = 'tekst_w_drodze';
 
 	/** @var settings */
 	protected $settings;
@@ -183,20 +180,61 @@ class report_sender
 
 	/**
 	 * Before the withdrawals are sent, whatever the switch: a consent that is off without the
-	 * settings page (a value changed or restored in the database) is taken back too, and the
-	 * withdrawals of a replaced key that cover nothing end.
+	 * settings page (a value changed or restored in the database) is taken back too, and so is what
+	 * a key relayed that is not the forum's any more, with the consent on as well; the withdrawals
+	 * of such a key that cover nothing end.
 	 *
-	 * @param int $retention_s Seconds a withdrawal waits for a key that was cleared.
 	 * @return int Withdrawals dropped because they cover nothing.
 	 */
-	public function prepare_withdrawals($retention_s)
+	public function prepare_withdrawals()
 	{
 		$live = $this->reader->read();
 		if (!$live->consent())
 		{
 			$this->reports->withdraw_relayed($this->now());
 		}
-		return $this->reports->drop_void($live->key_fingerprint(), $this->now() - $retention_s);
+		else
+		{
+			$this->reports->withdraw_replaced($live->key_fingerprint(), $this->now());
+		}
+		return $this->reports->drop_void($live->key_fingerprint());
+	}
+
+	/**
+	 * Follows the withdrawals of a key the forum does not have any more: tells when one is found,
+	 * and ends it, unconfirmed and told, 30 days later (R6). Not part of
+	 * {@see prepare_withdrawals}, which also runs on the tables of an earlier version.
+	 *
+	 * @return void
+	 */
+	public function follow_replaced_keys()
+	{
+		$fingerprint = $this->reader->read()->key_fingerprint();
+		$waiting = $this->reports->mark_replaced($fingerprint, $this->now());
+		if ($waiting > 0 && $this->forum !== null)
+		{
+			$this->forum->log_withdrawals_waiting($waiting);
+		}
+		$this->tell_ended($this->reports->end_replaced($fingerprint, $this->now() - report_store::END_S));
+	}
+
+	/**
+	 * Tells that withdrawals ended unconfirmed: in the error log, by scope only (never a key, a
+	 * fingerprint or an id), and on every ACP page until the settings are saved.
+	 *
+	 * @param array<string,int> $ended Rows by scope.
+	 * @return void
+	 */
+	protected function tell_ended(array $ended)
+	{
+		foreach (array_filter($ended) as $scope => $count)
+		{
+			$this->settings->record_withdrawal_ended($this->now());
+			if ($this->forum !== null)
+			{
+				$this->forum->log_withdrawals_dropped($count, $scope);
+			}
+		}
 	}
 
 	/**
@@ -243,6 +281,10 @@ class report_sender
 			else if ($result === 0)
 			{
 				break;
+			}
+			else
+			{
+				$this->tell_ended($this->reports->end_refused($id, $this->now() - report_store::END_S));
 			}
 		}
 		return $done;
@@ -442,7 +484,7 @@ class report_sender
 			$this->settings->accepted(settings::ROUTE_WITHDRAWALS);
 			if ($in_flight)
 			{
-				$this->reports->mark_withdrawal_retry($id, $this->now(), self::ERROR_IN_FLIGHT, 200);
+				$this->reports->mark_withdrawal_retry($id, $this->now(), report_store::ERROR_IN_FLIGHT, 200);
 				return 0;
 			}
 			$this->reports->finish_withdrawal($withdrawal, $this->now(), $fingerprint, $covered);
@@ -450,7 +492,12 @@ class report_sender
 		}
 		if ($status === 200 || $this->retryable($status))
 		{
-			// A `200` without `wycofano` is not the gateway's (a proxy's page).
+			// A `200` without `wycofano` is not the gateway's (a proxy's page). Told once per reason,
+			// not at every retry; the ACP says it for as long as it lasts.
+			if ($this->forum !== null && $code !== (string) $withdrawal['error_code'])
+			{
+				$this->forum->log_withdrawal_unconfirmed($code);
+			}
 			$this->reports->mark_withdrawal_retry($id, $this->now() + $this->pause($wait, (int) $withdrawal['attempts']), $code);
 			return 0;
 		}

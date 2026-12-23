@@ -153,25 +153,9 @@ class sweeper extends \phpbb\cron\task\base
 		}
 		try
 		{
-			// The open withdrawals that can never do anything: counted in the error log, by
-			// scope only (never a key, a fingerprint or an id).
-			foreach ($this->reports->drop_undeliverable($now - self::RETENTION_S) as $scope => $count)
-			{
-				if ($count > 0)
-				{
-					$this->forum->log_withdrawals_dropped($count, $scope);
-				}
-			}
-		}
-		catch (\Throwable $e)
-		{
-			$this->forum->log_failure('drop', 0);
-		}
-		try
-		{
-			// A consent that is off without the settings page is taken back too; a withdrawal of
-			// a replaced key that covers nothing ends.
-			$void = $this->sender->prepare_withdrawals(self::RETENTION_S);
+			// A consent that is off without the settings page is taken back too, and what a
+			// replaced key relayed; a withdrawal of such a key that covers nothing ends.
+			$void = $this->sender->prepare_withdrawals();
 			if ($void > 0)
 			{
 				$this->forum->log_withdrawals_void($void);
@@ -180,6 +164,15 @@ class sweeper extends \phpbb\cron\task\base
 		catch (\Throwable $e)
 		{
 			$this->forum->log_failure('withdraw', 0);
+		}
+		try
+		{
+			// After it, so that a withdrawal just queued for a replaced key is followed too.
+			$this->sender->follow_replaced_keys();
+		}
+		catch (\Throwable $e)
+		{
+			$this->forum->log_failure('drop', 0);
 		}
 		$done['withdrawn'] = $this->send_withdrawals();
 		if (!$this->settings->enabled())

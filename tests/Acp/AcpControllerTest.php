@@ -461,6 +461,26 @@ final class AcpControllerTest extends TestCase
 		self::assertSame(0, $this->board->settings->leaving());
 	}
 
+	public function testAnEndedWithdrawalIsToldUntilAPageThatToldItIsSaved(): void
+	{
+		$settings = $this->board->settings;
+		$settings->record_withdrawal_ended(1000);
+		$this->show(new FormRequest());
+		self::assertSame(1000, $this->template->vars['MINOS_WITHDRAWAL_ENDED']);
+		self::assertStringContainsString('name="minos_withdrawal_ended" value="{MINOS_WITHDRAWAL_ENDED}"',
+			(string) file_get_contents(__DIR__ . '/../../adm/style/acp_minos_moderation.html'));
+
+		// Another one ended after the page was opened.
+		$settings->record_withdrawal_ended(2000);
+		$this->submit($this->form(array('minos_withdrawal_ended' => '1000')));
+		self::assertSame(2000, $settings->withdrawal_ended());
+		$this->submit($this->form(array()));
+		self::assertSame(2000, $settings->withdrawal_ended());
+
+		$this->submit($this->form(array('minos_withdrawal_ended' => '2000')));
+		self::assertSame(0, $settings->withdrawal_ended());
+	}
+
 	public function testALostConsentedTextAndWhatWaitsAreShown(): void
 	{
 		$this->board->settings->record_text_lost(1798000000);

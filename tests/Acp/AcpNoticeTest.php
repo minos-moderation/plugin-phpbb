@@ -3,6 +3,7 @@
 namespace minos\moderation\tests\Acp;
 
 use minos\moderation\event\acp_notice;
+use minos\moderation\service\report_store;
 use minos\moderation\service\settings;
 use minos\moderation\tests\Fake\Board;
 use minos\moderation\tests\Fake\MemoryTemplate;
@@ -78,7 +79,7 @@ final class AcpNoticeTest extends TestCase
 				return ($args[0] === 'MINOS_PROBLEM_API_KEY') ? 'brak <b>klucza</b> & "API"' : parent::lang(...$args);
 			}
 		};
-		$notice = new acp_notice($this->board->settings, $this->template, $language);
+		$notice = new acp_notice($this->board->settings, $this->board->report_queue, $this->template, $language);
 
 		$notice->show_problems(new \phpbb\event\data(array('page_title' => 'Panel administracji', 'adm_page_header_override' => false)));
 
@@ -144,9 +145,49 @@ final class AcpNoticeTest extends TestCase
 		self::assertStringContainsString('{MINOS_LEAVING_NOTICE}', $page);
 	}
 
+	/**
+	 * A withdrawal of the consent that fails, waits for another key or ended unconfirmed is told
+	 * on every ACP page, the switch on or off, with the code and never a key.
+	 */
+	public function testAWithdrawalNobodyConfirmsIsToldOnEveryAcpPage(): void
+	{
+		$queue = $this->board->report_queue;
+		$told = function (): string {
+			$this->template = new MemoryTemplate();
+			$this->header();
+			self::assertStringNotContainsString(Board::KEY, $this->template->everything());
+			return isset($this->template->vars['MINOS_WITHDRAWAL_NOTICE']) ? $this->template->vars['MINOS_WITHDRAWAL_NOTICE'] : '';
+		};
+		$text = function (string $key): string {
+			return htmlspecialchars($this->board->language->lang($key), ENT_COMPAT, 'UTF-8');
+		};
+		$this->board->configure(array(settings::ENABLED => 0));
+		$queue->queue_withdrawal(report_store::ALL, '', time(), $this->board->settings->key_fingerprint());
+		self::assertSame('', $told(), 'on its way');
+
+		$queue->mark_withdrawal_retry(1, time() + 60, 'magazyn_niedostepny', 503);
+		self::assertStringContainsString('(kod: magazyn_niedostepny)', $told());
+
+		$this->board->configure(array(settings::ENABLED => 0), array(settings::API_KEY => 'wgb2b_inny-klucz-0123456789abcdef'));
+		self::assertSame($text('MINOS_NOTICE_WITHDRAWAL_WAITS'), $told());
+		$queue->mark_withdrawal_retry(1, time() + 60, report_store::REVOKED, 401, time());
+		self::assertSame($text('MINOS_NOTICE_WITHDRAWAL_REFUSED'), $told());
+
+		$this->board->db->sql_query('DELETE FROM phpbb_minos_withdrawals');
+		$this->board->settings->record_withdrawal_ended(time());
+		self::assertSame($text('MINOS_NOTICE_WITHDRAWAL_ENDED'), $told());
+		$page = (string) file_get_contents(__DIR__ . '/../../adm/style/event/acp_overall_header_body_before.html');
+		self::assertStringContainsString('{MINOS_WITHDRAWAL_NOTICE}', $page);
+
+		// The files of a later version over the tables of an earlier one: no SQL error on the page.
+		$this->board->settings->forget_withdrawal_ended($this->board->settings->withdrawal_ended());
+		$this->board->db->sql_query('DROP TABLE phpbb_minos_withdrawals');
+		self::assertSame('', $told());
+	}
+
 	private function header(): void
 	{
-		$notice = new acp_notice($this->board->settings, $this->template, $this->board->language);
+		$notice = new acp_notice($this->board->settings, $this->board->report_queue, $this->template, $this->board->language);
 		$notice->show_problems(new \phpbb\event\data(array('page_title' => 'Panel administracji', 'adm_page_header_override' => false)));
 	}
 }

@@ -121,7 +121,7 @@ class moderation_test extends \phpbb_functional_test_case
 		$this->assertTrue($this->tools()->sql_table_exists('phpbb_minos_reports'));
 		$this->assertTrue($this->tools()->sql_table_exists('phpbb_minos_withdrawals'));
 		$this->assertTrue($this->tools()->sql_table_exists('phpbb_minos_relayed'));
-		$this->assertSame(11, $this->count_rows(MIGRATIONS_TABLE, "migration_name LIKE '%minos%moderation%migrations%'"), 'every migration ran');
+		$this->assertSame(12, $this->count_rows(MIGRATIONS_TABLE, "migration_name LIKE '%minos%moderation%migrations%'"), 'every migration ran');
 		$config = $this->config_rows();
 		$this->assertSame('0', $config['minos_moderation_enabled'][0], 'a fresh installation starts switched off');
 		$this->assertSame('0', $config['minos_moderation_consent'][0], 'and without the consent to send a text');
@@ -484,7 +484,9 @@ class moderation_test extends \phpbb_functional_test_case
 		$db = $this->get_db();
 		$this->tools()->sql_table_drop('phpbb_minos_relayed');
 		$db->sql_query('DELETE FROM ' . CONFIG_TABLE . " WHERE config_name = 'minos_moderation_leaving'");
-		$db->sql_query('DELETE FROM ' . MIGRATIONS_TABLE . " WHERE migration_name LIKE '%relayed_texts'");
+		$this->tools()->sql_column_remove('phpbb_minos_withdrawals', 'key_gone_at');
+		$db->sql_query('DELETE FROM ' . CONFIG_TABLE . " WHERE config_name = 'minos_moderation_withdrawal_ended'");
+		$db->sql_query('DELETE FROM ' . MIGRATIONS_TABLE . " WHERE migration_name LIKE '%relayed_texts' OR migration_name LIKE '%replaced_keys'");
 		$fingerprint = hash('sha256', self::KEY);
 		$db->sql_query("INSERT INTO phpbb_minos_reports (assessed_text, status, key_fp, text_at, created_at) VALUES ('', 'sent', '" . $fingerprint . "', " . time() . ', ' . time() . ')');
 		$this->purge_cache();
@@ -495,10 +497,46 @@ class moderation_test extends \phpbb_functional_test_case
 		$this->assertSame(1, $this->count_rows('phpbb_minos_relayed', "key_fp = '" . $fingerprint . "'"));
 		$this->assertSame('0', $this->config_value('minos_moderation_leaving'));
 
+		$this->assertTrue($this->tools()->sql_column_exists('phpbb_minos_withdrawals', 'key_gone_at'));
+		$this->assertSame('0', $this->config_value('minos_moderation_withdrawal_ended'));
+
 		// The consent is off and a text is on record: the next run takes it back.
 		$this->set_config('minos_moderation_consent', '0');
 		$this->run_cron();
 		$this->assertSame(0, $this->count_rows('phpbb_minos_relayed', '1 = 1'), 'withdrawn, and confirmed by the mock');
+	}
+
+	public function test_a_withdrawal_of_a_replaced_key_is_told_on_every_acp_page_and_ends(): void
+	{
+		$this->configure();
+		$db = $this->get_db();
+		$old = hash('sha256', 'an earlier key');
+		$db->sql_query("INSERT INTO phpbb_minos_relayed (key_fp, report_id, relayed_at) VALUES ('" . $old . "', 0, " . time() . ')');
+		$this->run_cron();
+		$this->assertSame(1, $this->count_rows('phpbb_minos_withdrawals', "status = 'queued' AND key_fp = '" . $old . "' AND key_gone_at > 0"));
+		$this->assertStringContainsString('czeka na poprzedni klucz API', $this->acp_index());
+		$this->assertStringContainsString('czekają na poprzedni klucz API', $this->error_log());
+
+		$db->sql_query('UPDATE phpbb_minos_withdrawals SET key_gone_at = ' . (time() - 31 * 86400) . " WHERE key_fp = '" . $old . "'");
+		$this->run_cron();
+		$this->assertSame(0, $this->count_rows('phpbb_minos_withdrawals', "status = 'queued'"));
+		$this->assertSame(0, $this->count_rows('phpbb_minos_relayed', '1 = 1'));
+		$this->assertStringContainsString('zakończyło się bez potwierdzenia bramy', $this->acp_index());
+
+		$this->configure();
+		$this->assertStringNotContainsString('zakończyło się bez potwierdzenia bramy', $this->acp_index(), 'seen: the settings were saved');
+	}
+
+	/**
+	 * @return string The text of the ACP's first page.
+	 */
+	protected function acp_index()
+	{
+		$this->login();
+		$this->admin_login();
+		$text = self::request('GET', 'adm/index.php?sid=' . $this->sid)->text();
+		$this->logout();
+		return $text;
 	}
 
 	public function test_deleting_the_data_removes_the_table_and_every_setting(): void

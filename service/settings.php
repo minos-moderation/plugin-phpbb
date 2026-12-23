@@ -113,6 +113,7 @@ class settings
 	const CONSENT = 'minos_moderation_consent';
 	const TEXT_LOST = 'minos_moderation_text_lost';
 	const LEAVING = 'minos_moderation_leaving';
+	const WITHDRAWAL_ENDED = 'minos_moderation_withdrawal_ended';
 
 	/** The gateway's route a refusal answered ({@see record_error}): posts, reports, withdrawals. */
 	const ROUTE_POSTS = 'oceny';
@@ -268,6 +269,42 @@ class settings
 	public function text_lost()
 	{
 		return (int) $this->config[self::TEXT_LOST];
+	}
+
+	/**
+	 * Remembers that a withdrawal of the consent ended unconfirmed, until the administrator has
+	 * seen it ({@see forget_withdrawal_ended}).
+	 *
+	 * @param int $now Unix seconds.
+	 * @return void
+	 */
+	public function record_withdrawal_ended($now)
+	{
+		$this->config->set(self::WITHDRAWAL_ENDED, (int) $now, false);
+	}
+
+	/**
+	 * When a withdrawal last ended unconfirmed.
+	 *
+	 * @return int Unix seconds, 0 for never, or seen since.
+	 */
+	public function withdrawal_ended()
+	{
+		return (int) $this->config[self::WITHDRAWAL_ENDED];
+	}
+
+	/**
+	 * The administrator saved the settings on a page that told it.
+	 *
+	 * @param int $told The moment that page told of; one that ended later is still to be told.
+	 * @return void
+	 */
+	public function forget_withdrawal_ended($told)
+	{
+		if ($told > 0 && $told === $this->withdrawal_ended())
+		{
+			$this->config->set(self::WITHDRAWAL_ENDED, 0, false);
+		}
 	}
 
 	/**
