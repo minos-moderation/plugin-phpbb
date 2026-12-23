@@ -2,15 +2,12 @@
 
 namespace minos\moderation\tests\Report;
 
-use minos\moderation\controller\acp;
 use minos\moderation\cron\sweeper;
 use minos\moderation\service\report_sender;
 use minos\moderation\service\report_store;
 use minos\moderation\service\settings;
 use minos\moderation\tests\Fake\Board;
 use minos\moderation\tests\Fake\Extension;
-use minos\moderation\tests\Fake\FormRequest;
-use minos\moderation\tests\Fake\MemoryTemplate;
 use minos\moderation\tests\Fake\RecordingTransport;
 
 /**
@@ -773,40 +770,5 @@ final class ReviewFixesTest extends ReportCase
 			self::assertStringNotContainsString('<', $strings['MINOS_CONSENT_INTRO'], $lang);
 			self::assertStringContainsString('phpbb:NUMER', $strings['MINOS_CONSENT_INTRO'], $lang);
 		}
-	}
-
-	/** @var MemoryTemplate */
-	private $template;
-
-	private function display(): MemoryTemplate
-	{
-		return $this->form(array());
-	}
-
-	private function save(array $fields): void
-	{
-		$this->form($fields + array('submit' => '1'));
-	}
-
-	private function form(array $fields): MemoryTemplate
-	{
-		$fields += array(
-			'minos_enabled'     => '1',
-			'minos_gateway_url' => Board::GATEWAY,
-			'minos_profile'     => 'forum_adult',
-			'minos_fail_mode'   => 'fail-closed',
-			'minos_timeout_min' => '20',
-			'minos_censored'    => 'publish',
-			'minos_blocked'     => 'hold',
-		);
-		if (!isset($fields['minos_consent']))
-		{
-			$fields['minos_consent'] = $this->board->settings->consent() ? '1' : '0';
-		}
-		$this->template = new MemoryTemplate();
-		$controller = new acp($this->board->settings, $this->board->store, $this->board->forum, $this->board->reporter, $this->board->report_queue,
-			new FormRequest($fields), $this->template, $this->board->language, $this->board->log, $this->board->user, new \phpbb\controller\helper(), './', 'php');
-		$controller->display('index.php?i=1');
-		return $this->template;
 	}
 }
