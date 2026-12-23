@@ -10,6 +10,7 @@
 
 namespace minos\moderation\event;
 
+use minos\moderation\service\report_store;
 use minos\moderation\service\settings;
 use Symfony\Component\EventDispatcher\EventSubscriberInterface;
 
@@ -26,6 +27,9 @@ class acp_notice implements EventSubscriberInterface
 	/** @var settings */
 	protected $settings;
 
+	/** @var report_store */
+	protected $reports;
+
 	/** @var \phpbb\template\template */
 	protected $template;
 
@@ -34,13 +38,15 @@ class acp_notice implements EventSubscriberInterface
 
 	/**
 	 * @param settings                 $settings The administrator's settings.
+	 * @param report_store             $reports  The withdrawals of consent still open.
 	 * @param \phpbb\template\template $template The ACP page.
 	 * @param \phpbb\language\language $language The notice (`info_acp_moderation`, which the
 	 *     ACP loads on every page).
 	 */
-	public function __construct(settings $settings, \phpbb\template\template $template, \phpbb\language\language $language)
+	public function __construct(settings $settings, report_store $reports, \phpbb\template\template $template, \phpbb\language\language $language)
 	{
 		$this->settings = $settings;
+		$this->reports = $reports;
 		$this->template = $template;
 		$this->language = $language;
 	}
@@ -70,6 +76,14 @@ class acp_notice implements EventSubscriberInterface
 				'MINOS_LEAVING_NOTICE'   => htmlspecialchars($this->language->lang('MINOS_LEAVING_NOTICE'), ENT_COMPAT, 'UTF-8'),
 			));
 		}
+		$withdrawals = $this->withdrawal_messages();
+		if ($withdrawals)
+		{
+			$this->template->assign_vars(array(
+				'S_MINOS_WITHDRAWAL_NOTICE' => true,
+				'MINOS_WITHDRAWAL_NOTICE'   => implode('<br>', $withdrawals),
+			));
+		}
 		if (!$this->settings->enabled())
 		{
 			return;
@@ -87,5 +101,39 @@ class acp_notice implements EventSubscriberInterface
 			'S_MINOS_NOT_READY_NOTICE' => true,
 			'MINOS_NOT_READY_NOTICE'   => htmlspecialchars($this->language->lang('MINOS_NOT_READY_NOTICE', implode(', ', $problems)), ENT_COMPAT, 'UTF-8'),
 		));
+	}
+
+	/**
+	 * What there is to say about the withdrawals of the consent, whatever the switch: one that
+	 * fails, waits for a key the forum does not have, or ended unconfirmed (the plugins' shared
+	 * rule R6). The gateway's code, never a key or a text.
+	 *
+	 * @return array<int,string> Escaped for the page.
+	 */
+	protected function withdrawal_messages()
+	{
+		$troubles = $this->reports->withdrawal_troubles($this->settings->key_fingerprint());
+		$messages = array();
+		if ($troubles['code'] !== '')
+		{
+			$messages[] = $this->language->lang('MINOS_NOTICE_WITHDRAWAL_FAILED', $troubles['code']);
+		}
+		if ($troubles['waiting'] > 0)
+		{
+			$messages[] = $this->language->lang('MINOS_NOTICE_WITHDRAWAL_WAITS');
+		}
+		if ($troubles['refused'] > 0)
+		{
+			$messages[] = $this->language->lang('MINOS_NOTICE_WITHDRAWAL_REFUSED');
+		}
+		if ($this->settings->withdrawal_ended() > 0)
+		{
+			$messages[] = $this->language->lang('MINOS_NOTICE_WITHDRAWAL_ENDED');
+		}
+		foreach ($messages as $i => $message)
+		{
+			$messages[$i] = htmlspecialchars($message, ENT_COMPAT, 'UTF-8');
+		}
+		return $messages;
 	}
 }

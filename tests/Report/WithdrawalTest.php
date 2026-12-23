@@ -143,6 +143,7 @@ final class WithdrawalTest extends ReportCase
 		$this->cron($now + 3601);
 		self::assertCount(2, $this->sentWithdrawals());
 		self::assertSame(array(), $this->board->report_queue->open_withdrawals());
+		self::assertNull($this->board->settings->last_error(), 'and the refusal is over');
 	}
 
 	public function testASwitchedOffPluginStillSendsItButNoReport(): void
@@ -161,6 +162,26 @@ final class WithdrawalTest extends ReportCase
 		self::assertSame('queued', $this->reports($id)[0]['status']);
 	}
 
+	/**
+	 * A withdrawal nobody confirms is in the error log without anyone looking for it: once per
+	 * reason, not at every retry, and with no key.
+	 */
+	public function testAnUnconfirmedWithdrawalIsLoggedOncePerReason(): void
+	{
+		$this->board->reporter->withdraw_all($now = time());
+		$codes = function (): array {
+			return array_column(array_column($this->board->log->of('LOG_MINOS_WITHDRAWAL_UNCONFIRMED'), 'data'), 0);
+		};
+		foreach (array(503, 503, 500) as $i => $status)
+		{
+			$this->gateway->refuse($status, $status === 503 ? 'magazyn_niedostepny' : 'blad_serwera');
+			$this->cron($now + $i * 7200);
+		}
+
+		self::assertSame(array('magazyn_niedostepny', 'blad_serwera'), $codes());
+		self::assertStringNotContainsString(Board::KEY, serialize($this->board->log));
+	}
+
 	public function testAWithdrawalNeedsNoWebhookSecretOnlyTheKey(): void
 	{
 		$this->board->reporter->withdraw_all(time());
@@ -170,6 +191,7 @@ final class WithdrawalTest extends ReportCase
 
 		self::assertCount(1, $this->sentWithdrawals());
 
+		$this->board->report_queue->mark_relayed(1, time(), $this->board->settings->key_fingerprint());
 		$this->board->reporter->withdraw_all(time());
 		$this->board->configure(array(), array(settings::API_KEY => ''));
 		$this->cron(time() + 5);
@@ -242,13 +264,14 @@ final class WithdrawalTest extends ReportCase
 		$this->asModerator();
 		$this->restore($id);
 		$board = $this->board;
+		$now = time();
 		// The consent is taken back while the report's request is in the gateway's hands.
-		$this->gateway->script[] = static function () use ($board) {
-			$board->another_process()->reporter->withdraw_all(time());
+		$this->gateway->script[] = static function () use ($board, $now) {
+			$board->another_process()->reporter->withdraw_all($now);
 			return self::counted();
 		};
 
-		$this->cron();
+		$this->cron($now);
 
 		self::assertSame(array("REP(phpbb:{$id}+TEXT)", 'WD(all)'), $this->trace(), 'no later run is needed: the extension may be disabled by then');
 		self::assertSame(array(), $this->board->report_queue->open_withdrawals());
@@ -279,7 +302,7 @@ final class WithdrawalTest extends ReportCase
 		self::assertSame(array(), $this->board->report_queue->open_withdrawals());
 	}
 
-	public function testAConfirmedWithdrawalIsForgottenAfterThirtyDaysAnUnconfirmedOneNever(): void
+	public function testAConfirmedWithdrawalIsForgottenAfterThirtyDaysAnUnconfirmedOneNotForItsAge(): void
 	{
 		$this->board->reporter->withdraw_all(time());
 		$this->gateway->refuse(503, 'wycofanie_niedostepne', 30);

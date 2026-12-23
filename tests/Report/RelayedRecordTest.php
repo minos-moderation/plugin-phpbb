@@ -3,6 +3,7 @@
 namespace minos\moderation\tests\Report;
 
 use minos\moderation\migrations\relayed_texts;
+use minos\moderation\migrations\replaced_keys;
 use minos\moderation\service\report_store;
 use minos\moderation\service\settings;
 use minos\moderation\tests\Fake\Board;
@@ -150,7 +151,7 @@ final class RelayedRecordTest extends ReportCase
 		$this->cron($first - 31 * self::DAY + 5);
 		$this->cron($first - 15 * self::DAY);
 		$this->cron($first - self::DAY);
-		$this->gateway->script = array_fill(0, 3, self::unknownKey());
+		$this->gateway->script = array_fill(0, 2, self::unknownKey());
 
 		$this->cron($first);
 		$this->cron($first + 300);
@@ -159,10 +160,21 @@ final class RelayedRecordTest extends ReportCase
 		self::assertCount(1, $this->board->report_queue->open_withdrawals());
 		self::assertSame(array(), $this->board->log->of('LOG_MINOS_WITHDRAWALS_DROPPED'));
 
-		$this->cron($first + 30 * self::DAY + 60);
+		// While the forum has the key, only a refusal received once they have passed ends it: after
+		// any other answer a `200` may still come.
+		$this->gateway->refuse(503, 'magazyn_niedostepny');
+		$this->cron($first + 31 * self::DAY);
+		self::assertCount(1, $this->board->report_queue->open_withdrawals());
+		self::assertSame(0, $this->board->settings->withdrawal_ended());
+		$this->gateway->refuse(403, 'nie_ta_powierzchnia');
+		$this->cron($first + 31 * self::DAY + 7200);
+		self::assertCount(1, $this->board->report_queue->open_withdrawals(), 'the gateway knows the key');
+		$this->gateway->script[] = self::unknownKey();
+		$this->cron($first + 32 * self::DAY);
 		self::assertSame(array(), $this->board->report_queue->open_withdrawals());
 		self::assertCount(1, $this->board->log->of('LOG_MINOS_WITHDRAWALS_DROPPED'));
-		$this->cron($first + 31 * self::DAY);
+		self::assertGreaterThan(0, $this->board->settings->withdrawal_ended(), 'told to the administrator');
+		$this->cron($first + 33 * self::DAY);
 		self::assertSame(array(), $this->board->report_queue->open_withdrawals(), 'and is not queued anew');
 	}
 
@@ -181,31 +193,128 @@ final class RelayedRecordTest extends ReportCase
 		self::assertSame(array(2), $this->board->log->of('LOG_MINOS_WITHDRAWALS_VOID')[0]['data']);
 	}
 
-	public function testAWithdrawalThatCoversATextOutlivesItsKey(): void
+	public function testAWithdrawalThatCoversNothingEndsWithAClearedKeyToo(): void
 	{
-		$this->consent(true);
-		$this->wronglyBlocked();
-		$this->cron();
 		$this->board->reporter->withdraw_all(time());
-		$this->board->configure(array(), array(settings::API_KEY => self::KEY_B));
-
-		$this->cron(time() + 90 * self::DAY);
-
-		self::assertCount(1, $this->board->report_queue->open_withdrawals());
-		self::assertSame(array(), $this->board->log->of('LOG_MINOS_WITHDRAWALS_VOID'));
-	}
-
-	public function testAWithdrawalThatCoversNothingWaitsThirtyDaysForAClearedKey(): void
-	{
-		$now = time();
-		$this->board->reporter->withdraw_all($now);
 		$this->board->configure(array(), array(settings::API_KEY => ''));
 
-		$this->cron($now + 29 * self::DAY);
-		self::assertCount(1, $this->board->report_queue->open_withdrawals(), 'the same key may come back');
-		$this->cron($now + 31 * self::DAY);
+		$this->cron();
 
 		self::assertSame(array(), $this->board->report_queue->open_withdrawals());
+		self::assertSame(0, $this->board->settings->withdrawal_ended(), 'nothing is left at the review');
+	}
+
+	/**
+	 * How the forum's key goes away without the settings page.
+	 *
+	 * @return array<string,array{0:string,1:bool}> The new key, and whether the consent is on.
+	 */
+	public static function lostKeys(): array
+	{
+		return array(
+			'replaced, the consent on'  => array(self::KEY_B, true),
+			'replaced, the consent off' => array(self::KEY_B, false),
+			'cleared, the consent on'   => array('', true),
+			'cleared, the consent off'  => array('', false),
+		);
+	}
+
+	/**
+	 * A key changed in the database: what it relayed is withdrawn under it, whatever the consent
+	 * says about the new one. It is told at once, and ends, unconfirmed and told, 30 days after
+	 * the run that found the key gone - not after the withdrawal was queued, and with no request
+	 * under another key. The record of the texts lasts until then.
+	 *
+	 * @dataProvider lostKeys
+	 */
+	public function testAReplacedKeysWithdrawalEndsThirtyDaysAfterItWasFoundGone(string $new_key, bool $consent): void
+	{
+		$queue = $this->board->report_queue;
+		$old = hash('sha256', Board::KEY);
+		$this->consent(true);
+		$this->wronglyBlocked();
+		$start = time();
+		$this->cron($start);
+		$this->board->configure(array(settings::CONSENT => $consent ? 1 : 0), array(settings::API_KEY => $new_key));
+
+		$found = $start + 45 * self::DAY;
+		$this->cron($found);
+		self::assertSame(array($old), array_column($queue->open_withdrawals(), 'key_fp'));
+		self::assertSame(array(1), $this->board->log->of('LOG_MINOS_WITHDRAWALS_WAITING')[0]['data']);
+		self::assertSame(1, $queue->withdrawal_troubles($this->board->settings->key_fingerprint())['waiting']);
+
+		$this->cron($found + 30 * self::DAY - 60);
+		self::assertCount(1, $queue->open_withdrawals());
+		self::assertArrayHasKey($old, $queue->relayed(), 'the record outlives the 30 days of the reports');
+		self::assertCount(1, $this->board->log->of('LOG_MINOS_WITHDRAWALS_WAITING'), 'said once, not at every run');
+		self::assertSame(0, $this->board->settings->withdrawal_ended());
+
+		$this->cron($found + 30 * self::DAY + 60);
+		self::assertSame(array(), $queue->open_withdrawals());
+		self::assertSame(array(), $queue->relayed());
+		self::assertSame(array(1, 'wszystkie'), $this->board->log->of('LOG_MINOS_WITHDRAWALS_DROPPED')[0]['data']);
+		self::assertGreaterThan(0, $this->board->settings->withdrawal_ended());
+		$this->cron($found + 31 * self::DAY);
+		self::assertSame(array(), $queue->open_withdrawals(), 'and is not queued anew');
+		self::assertSame(array(), $this->sentWithdrawals(), 'never under another key');
+	}
+
+	public function testAKeyThatComesBackSendsItsWithdrawalAndTheDaysStartAnew(): void
+	{
+		$queue = $this->board->report_queue;
+		$this->consent(true);
+		$this->wronglyBlocked();
+		$now = time();
+		$this->cron($now);
+		$this->board->configure(array(settings::CONSENT => 1), array(settings::API_KEY => self::KEY_B));
+		$this->cron($now + self::DAY);
+
+		// Back, but the gateway is away; then gone once more.
+		$this->board->configure(array(settings::CONSENT => 1), array(settings::API_KEY => Board::KEY));
+		$this->gateway->script[] = null;
+		$this->cron($now + 20 * self::DAY);
+		self::assertSame(array('WD(all)'), array_slice($this->trace(), 1), 'sent under its key, the consent on or not');
+		$this->board->configure(array(settings::CONSENT => 1), array(settings::API_KEY => self::KEY_B));
+		$this->cron($now + 21 * self::DAY);
+		$this->cron($now + 50 * self::DAY);
+		self::assertCount(1, $queue->open_withdrawals(), '30 days from the last time it was found gone');
+
+		$this->board->configure(array(settings::CONSENT => 1), array(settings::API_KEY => Board::KEY));
+		$this->cron($now + 50 * self::DAY + 60);
+		self::assertSame(array(), $queue->open_withdrawals());
+		self::assertSame(array(), $queue->relayed());
+		self::assertSame(array(), $this->board->log->of('LOG_MINOS_WITHDRAWALS_DROPPED'));
+	}
+
+	/**
+	 * With the consent on, the withdrawal of a replaced key takes no text from the reports that
+	 * wait: they are the new key's.
+	 */
+	public function testAReplacedKeysWithdrawalLeavesTheWaitingTextsOfAStandingConsent(): void
+	{
+		$this->consent(true);
+		$this->board->report_queue->mark_relayed(99, time(), hash('sha256', self::KEY_B));
+		$id = $this->wronglyBlocked();
+
+		$this->cron();
+
+		self::assertSame(array("REP(phpbb:{$id}+TEXT)"), $this->trace());
+		self::assertSame(array(hash('sha256', self::KEY_B)), array_column($this->board->report_queue->open_withdrawals(), 'key_fp'));
+	}
+
+	/**
+	 * A withdrawal of one item that ends says nothing about the key's other texts.
+	 */
+	public function testAnEndedWithdrawalOfOneItemKeepsTheRecordOfTheKey(): void
+	{
+		$queue = $this->board->report_queue;
+		$old = hash('sha256', self::KEY_B);
+		$queue->mark_relayed(99, 1000, $old);
+		$queue->queue_withdrawal(report_store::ONE, 'phpbb:7', 1000, $old);
+		$queue->mark_replaced($this->board->settings->key_fingerprint(), 2000);
+
+		self::assertSame(array('all' => 0, 'id' => 1), $queue->end_replaced($this->board->settings->key_fingerprint(), 3000));
+		self::assertArrayHasKey($old, $queue->relayed());
 	}
 
 	/**
@@ -298,6 +407,72 @@ final class RelayedRecordTest extends ReportCase
 			hash('sha256', 'counted at the second request'),
 		), array_keys($queue->relayed()), '0.2.0 withdrew the one counted at once by itself');
 		self::assertTrue($this->locked('left after it, no answer'));
+
+		// Reopened for a key another one has replaced already: it ends by itself.
+		$this->consent(false);
+		$this->cron($now = time());
+		self::assertCount(3, $queue->open_withdrawals());
+		$this->cron($now + 31 * self::DAY);
+		self::assertSame(array(), $queue->open_withdrawals());
+		self::assertSame(array(), $queue->relayed());
+		self::assertSame(array(3, 'wszystkie'), $this->board->log->of('LOG_MINOS_WITHDRAWALS_DROPPED')[0]['data']);
+	}
+
+	public function testTheMigrationOfTheReplacedKeysFollowsTheRecordAndCanBeTakenBack(): void
+	{
+		$tools = new class {
+			public function sql_column_exists($table, $column)
+			{
+				return array($table, $column) === array('phpbb_minos_withdrawals', 'key_gone_at');
+			}
+		};
+		$config = new \phpbb\config\config();
+		$migration = new replaced_keys($config, $this->board->db, $tools, './', 'php', Board::PREFIX);
+
+		self::assertSame(array('\minos\moderation\migrations\relayed_texts'), replaced_keys::depends_on());
+		self::assertFalse($migration->effectively_installed(), 'the column alone: the setting is still to come');
+		$config->set(settings::WITHDRAWAL_ENDED, 0);
+		self::assertFalse($migration->effectively_installed());
+		$config->set(settings::KEY_REFUSED, '');
+		self::assertTrue($migration->effectively_installed());
+		self::assertSame(array(
+			array('config.add', array(settings::WITHDRAWAL_ENDED, 0, true)),
+			array('config.add', array(settings::KEY_REFUSED, '', true)),
+			array('custom', array(array($migration, 'carry_refusal'))),
+		), $migration->update_data());
+		self::assertSame(array('phpbb_minos_withdrawals' => array_keys($migration->update_schema()['add_columns']['phpbb_minos_withdrawals'])),
+			$migration->revert_schema()['drop_columns']);
+	}
+
+	/**
+	 * An update that comes while the gateway refuses the forum's key as unknown: a new one can be
+	 * entered at once, not only after the next refusal.
+	 */
+	public function testTheMigrationCarriesOverTheRefusalOfTheForumsKeyOnly(): void
+	{
+		$fingerprint = hash('sha256', Board::KEY);
+		$this->board->db->pdo->exec('CREATE TABLE phpbb_config_text (config_name TEXT, config_value TEXT)');
+		$config = new \phpbb\config\config(array(settings::KEY_REFUSED => ''));
+		$migration = new replaced_keys($config, $this->board->db, null, './', 'php', Board::PREFIX);
+		$queue = $this->board->report_queue;
+		$queue->queue_withdrawal(report_store::ALL, '', 1000, $fingerprint);
+		$queue->queue_withdrawal(report_store::ALL, '', 1000, hash('sha256', self::KEY_B));
+		$queue->mark_withdrawal_retry(2, 9000, report_store::REVOKED, 401, 2000);
+		$migration->carry_refusal();
+		self::assertSame('', $config[settings::KEY_REFUSED], 'no key');
+		$this->board->db->pdo->exec("INSERT INTO phpbb_config_text VALUES ('" . settings::API_KEY . "', '" . Board::KEY . "')");
+		$migration->carry_refusal();
+		self::assertSame('', $config[settings::KEY_REFUSED], 'another key was refused');
+
+		$queue->mark_withdrawal_retry(1, 9000, report_store::REVOKED, 401, 3000);
+		$migration->carry_refusal();
+		self::assertSame($fingerprint . ' 3000', $config[settings::KEY_REFUSED]);
+		$queue->mark_withdrawal_retry(1, 9000, 'nie_ta_powierzchnia', 403, 4000);
+		$migration->carry_refusal();
+		self::assertSame($fingerprint . ' 3000', $config[settings::KEY_REFUSED], 'again changes nothing');
+		$config->set(settings::KEY_REFUSED, '');
+		$migration->carry_refusal();
+		self::assertSame('', $config[settings::KEY_REFUSED], 'the last answer was another');
 	}
 
 	public function testTheMigrationFollowsTheReportQueueAndSwitchesNothingOn(): void

@@ -190,6 +190,19 @@ final class AcpControllerTest extends TestCase
 		self::assertSame('https://forum.example/app.php/minos/webhook', $this->template->vars['MINOS_WEBHOOK_URL']);
 	}
 
+	public function testThePageSaysThatNewMembersPostsAreNotAssessed(): void
+	{
+		$this->board->configure(array(settings::NEW_MEMBER_LIMIT => '7'));
+		$this->show(new FormRequest());
+		self::assertTrue($this->template->vars['S_MINOS_NEW_MEMBERS']);
+		self::assertStringContainsString('(teraz: 7)', $this->template->vars['MINOS_NEW_MEMBERS'], "the board's own limit");
+		self::assertStringContainsString('{MINOS_NEW_MEMBERS}', (string) file_get_contents(__DIR__ . '/../../adm/style/acp_minos_moderation.html'));
+
+		$this->board->configure(array(settings::NEW_MEMBER_LIMIT => '0'));
+		$this->show(new FormRequest());
+		self::assertFalse($this->template->vars['S_MINOS_NEW_MEMBERS'], 'the board has no new members');
+	}
+
 	public function testTheLastRefusalIsShownWithAnExplanation(): void
 	{
 		$this->board->settings->record_error(401, 'brak_klucza', time());
@@ -199,6 +212,82 @@ final class AcpControllerTest extends TestCase
 		self::assertTrue($this->template->vars['S_MINOS_LAST_ERROR']);
 		self::assertSame('401 brak_klucza', $this->template->vars['MINOS_LAST_ERROR']);
 		self::assertSame($this->board->language->lang('MINOS_REFUSAL_BRAK_KLUCZA'), $this->template->vars['MINOS_LAST_ERROR_HELP']);
+	}
+
+	/**
+	 * A refused key: the page does not say that the extension works, and says it again as soon as
+	 * the gateway accepts a post - and the refusal comes back with its cause.
+	 */
+	public function testARefusalHoldsBackTheGreenStatusUntilItsCauseIsGone(): void
+	{
+		$status = function (): array {
+			$this->show(new FormRequest());
+			return array($this->template->vars['S_MINOS_READY'], $this->template->vars['S_MINOS_REFUSED'], $this->template->vars['S_MINOS_LAST_ERROR']);
+		};
+		self::assertSame(array(true, false, false), $status());
+
+		$this->board->transport->refuse(401, 'brak_klucza');
+		$this->board->posting('Pierwszy wpis.');
+		self::assertSame(array(false, true, true), $status());
+		self::assertStringContainsString('401 brak_klucza', $this->template->vars['MINOS_REFUSED']);
+		self::assertStringContainsString('{MINOS_REFUSED}', (string) file_get_contents(__DIR__ . '/../../adm/style/acp_minos_moderation.html'));
+
+		// Mended at the gateway: nothing to save here, the next post is accepted.
+		$this->board->posting('Drugi wpis.');
+		self::assertSame(array(true, false, false), $status());
+
+		$this->board->transport->refuse(401, 'brak_klucza');
+		$this->board->posting('Trzeci wpis.');
+		self::assertSame(array(false, true, true), $status(), 'the cause came back');
+	}
+
+	/**
+	 * Saving forgets a refusal only with what may have caused it.
+	 *
+	 * @testWith [{"minos_api_key": "wgb2b_NowyKluczTestowyDoZmiany00000000000"}, false]
+	 *           [{"minos_gateway_url": "https://inna-brama.example"}, false]
+	 *           [{"minos_profile": "forum_teen"}, false]
+	 *           [{"minos_timeout_min": "30"}, true]
+	 *           [{}, true]
+	 */
+	public function testSavingForgetsARefusalOnlyWithWhatMayHaveCausedIt(array $fields, bool $stays): void
+	{
+		$this->board->settings->record_error(401, 'brak_klucza', time());
+
+		$this->submit($this->form($fields));
+
+		self::assertTrue($this->template->vars['S_MINOS_SAVED']);
+		self::assertSame($stays, $this->template->vars['S_MINOS_LAST_ERROR']);
+		self::assertSame(!$stays, $this->template->vars['S_MINOS_READY']);
+	}
+
+	/**
+	 * A refused report says nothing about the posts, and an accepted post nothing about it; a
+	 * `401` is about the key, so any acceptance ends it.
+	 */
+	public function testARefusalEndsWithAnAcceptanceThatIsAboutTheSameThing(): void
+	{
+		$settings = $this->board->settings;
+		$settings->record_error(400, 'zle_zadanie', time(), settings::ROUTE_REPORTS);
+		self::assertFalse($settings->refused(), 'the posts are assessed');
+		$this->board->posting('Wpis.');
+		$this->show(new FormRequest());
+		self::assertTrue($this->template->vars['S_MINOS_LAST_ERROR'], 'an accepted post does not hide it');
+		self::assertStringContainsString('zgłoszenie błędnego werdyktu', $this->template->vars['MINOS_LAST_ERROR_EXPLAIN']);
+		$settings->accepted(settings::ROUTE_REPORTS);
+		self::assertNull($settings->last_error());
+
+		$settings->record_error(400, 'zle_zadanie', time(), settings::ROUTE_REPORTS);
+		$this->submit($this->form(array()));
+		self::assertNull($settings->last_error(), 'the administrator has read it');
+
+		$settings->record_error(401, 'brak_klucza', time(), settings::ROUTE_WITHDRAWALS);
+		self::assertTrue($settings->refused());
+		$settings->accepted(settings::ROUTE_POSTS);
+		self::assertNull($settings->last_error());
+
+		$this->board->config->set(settings::LAST_ERROR, '403 brak_webhooka');
+		self::assertSame(settings::ROUTE_POSTS, $settings->last_error()['route'], 'recorded by an earlier version');
 	}
 
 	public function testTheListShowsHandledPostsAndTheSupportFlag(): void
@@ -370,6 +459,26 @@ final class AcpControllerTest extends TestCase
 		$this->board->settings->set_leaving($started - settings::LEAVING_S);
 		$this->submit($this->form(array()));
 		self::assertSame(0, $this->board->settings->leaving());
+	}
+
+	public function testAnEndedWithdrawalIsToldUntilAPageThatToldItIsSaved(): void
+	{
+		$settings = $this->board->settings;
+		$settings->record_withdrawal_ended(1000);
+		$this->show(new FormRequest());
+		self::assertSame(1000, $this->template->vars['MINOS_WITHDRAWAL_ENDED']);
+		self::assertStringContainsString('name="minos_withdrawal_ended" value="{MINOS_WITHDRAWAL_ENDED}"',
+			(string) file_get_contents(__DIR__ . '/../../adm/style/acp_minos_moderation.html'));
+
+		// Another one ended after the page was opened.
+		$settings->record_withdrawal_ended(2000);
+		$this->submit($this->form(array('minos_withdrawal_ended' => '1000')));
+		self::assertSame(2000, $settings->withdrawal_ended());
+		$this->submit($this->form(array()));
+		self::assertSame(2000, $settings->withdrawal_ended());
+
+		$this->submit($this->form(array('minos_withdrawal_ended' => '2000')));
+		self::assertSame(0, $settings->withdrawal_ended());
 	}
 
 	public function testALostConsentedTextAndWhatWaitsAreShown(): void

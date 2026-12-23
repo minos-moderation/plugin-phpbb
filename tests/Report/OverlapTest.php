@@ -175,6 +175,41 @@ final class OverlapTest extends ReportCase
 	}
 
 	/**
+	 * A key or a gateway address replaced in the database while the run sends withdrawals: the next
+	 * one is given back as it was, and the run stops.
+	 *
+	 * @testWith ["key"]
+	 *           ["address"]
+	 */
+	public function testAKeyOrAddressReplacedDuringARunStopsItsWithdrawals(string $replaced): void
+	{
+		$queue = $this->board->report_queue;
+		$now = time();
+		$this->consent(true);
+		$queue->mark_relayed(1, $now, $this->board->settings->key_fingerprint());
+		$this->board->reporter->withdraw_one('phpbb:1', $now);
+		$this->board->reporter->withdraw_one('phpbb:2', $now);
+		$board = $this->board;
+		$this->gateway->script[] = static function () use ($board, $replaced) {
+			if ($replaced === 'key')
+			{
+				$board->config_text->set(settings::API_KEY, 'wgb2b_inny-klucz-0123456789abcdef');
+			}
+			else
+			{
+				$board->another_process()->config->set(settings::GATEWAY_URL, 'https://inna-brama.example');
+			}
+			return self::confirmed();
+		};
+
+		$this->cron($now);
+
+		self::assertSame(array('WD(phpbb:1)'), $this->trace());
+		$open = array_values($queue->open_withdrawals());
+		self::assertSame(array('phpbb:2', 0, $now), array($open[0]['item_id'], (int) $open[0]['attempts'], (int) $open[0]['retry_at']));
+	}
+
+	/**
 	 * A claim is dated when it is made, not when the run began: a run that spent minutes on other
 	 * requests would otherwise make claims that look dead, and another run would send them again.
 	 */

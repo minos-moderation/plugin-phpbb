@@ -135,6 +135,7 @@ services:
         arguments:
             - '@symfony_request'
             - '@config'
+            - '%core.root_path%'
         tags:
             - { name: event.listener }
 
@@ -142,6 +143,7 @@ services:
         class: minos\moderation\event\acp_notice
         arguments:
             - '@minos.moderation.settings'
+            - '@minos.moderation.report_store'
             - '@template'
             - '@language'
         tags:

@@ -170,7 +170,7 @@ final class ReviewFixesTest extends ReportCase
 		self::assertSame(self::KEY_B, $this->sentWithdrawals()[0]['request']['headers']['X-Gateway-Key']);
 	}
 
-	public function testAWithdrawalForAnotherKeyThatMayStillBeGoodIsNeverForgotten(): void
+	public function testAWithdrawalForAnotherKeyIsNotForgottenForItsAge(): void
 	{
 		$now = time();
 		$old = hash('sha256', Board::KEY);
@@ -233,6 +233,7 @@ final class ReviewFixesTest extends ReportCase
 		$this->cron($now + 5);
 		self::assertCount(1, $this->board->report_queue->open_withdrawals());
 
+		$this->gateway->refuse(401, 'brak_klucza');
 		$this->cron($now + 31 * 86400);
 
 		self::assertSame(array(), $this->board->report_queue->open_withdrawals());
@@ -285,7 +286,11 @@ final class ReviewFixesTest extends ReportCase
 		self::assertSame(Board::KEY, $this->board->settings->api_key());
 	}
 
-	public function testATextThatLeftUnderTheKeyAfterTheRefusalLocksItAgain(): void
+	/**
+	 * A text on record is protected by the lock until the gateway says it does not know the key,
+	 * and by its open withdrawal after that.
+	 */
+	public function testAKeySetBackIsLockedByItsTextUntilTheGatewayRefusesItAgain(): void
 	{
 		$this->relayAndRefuse(array('status' => 401, 'body' => json_encode(array('blad' => array('kod' => 'brak_klucza')))));
 		$this->save(array('minos_api_key' => self::KEY_B, 'minos_consent' => '0'));
@@ -297,18 +302,19 @@ final class ReviewFixesTest extends ReportCase
 		$this->board->report_queue->mark_relayed((int) $report['report_id'], time() + 60, hash('sha256', Board::KEY));
 		$this->save(array('minos_api_key' => self::KEY_B, 'minos_consent' => '0'));
 
-		self::assertSame(Board::KEY, $this->board->settings->api_key(), 'locked again');
+		self::assertSame(Board::KEY, $this->board->settings->api_key(), 'locked: the refusal ended with the key change');
 
-		// The withdrawal is tried again an hour on and is refused again: the first refusal stays,
-		// so the text that left after it keeps the lock.
+		// The withdrawal is tried again an hour on and is refused again: the key can be replaced,
+		// and the withdrawal still covers the text that left after the first refusal.
 		$this->gateway->script[] = array('status' => 401, 'body' => json_encode(array('blad' => array('kod' => 'brak_klucza'))));
 		$this->cron(time() + 3700);
 		self::assertCount(1, $this->board->report_queue->open_withdrawals());
 		$this->save(array('minos_api_key' => self::KEY_B, 'minos_consent' => '0'));
-		self::assertSame(Board::KEY, $this->board->settings->api_key(), 'still locked after the retry');
+		self::assertSame(self::KEY_B, $this->board->settings->api_key(), 'released by the refusal');
+		$this->assertOldWithdrawalGoesOnToItsEnd(time() + 7400);
 	}
 
-	public function testASecondWithdrawalOfTheSameKeyRefusedLaterDoesNotReleaseTheLock(): void
+	public function testATextSentAfterTheRefusalKeepsItsOwnWithdrawal(): void
 	{
 		$refusal = array('status' => 401, 'body' => json_encode(array('blad' => array('kod' => 'brak_klucza'))));
 		// W1: a text under key A, the consent off, refused as an unknown key.
@@ -339,27 +345,71 @@ final class ReviewFixesTest extends ReportCase
 
 		$this->save(array('minos_api_key' => self::KEY_B, 'minos_consent' => '0'));
 
-		self::assertSame(Board::KEY, $this->board->settings->api_key(), 'the second text left after the first refusal');
+		self::assertSame(self::KEY_B, $this->board->settings->api_key(), 'the gateway does not know the key');
+		self::assertCount(2, $this->board->report_queue->open_withdrawals(), 'the second text has its own');
+		$this->assertOldWithdrawalGoesOnToItsEnd($now + 2 * 86400 + 300);
 	}
 
 	/**
-	 * The refusal releases the lock only while it is the withdrawal's current answer: after a
-	 * `503` to the retry, the stale `refused_at` releases nothing.
+	 * A forum with a revoked key can enter a new one from the first refusal on, whatever was
+	 * answered since: the old key's withdrawal goes on to its own end.
 	 */
-	public function testA503AfterARefusalDoesNotReleaseTheLock(): void
+	public function testTheFirstRefusalReleasesTheLockWhateverWasAnsweredSince(): void
 	{
-		$this->relayAndRefuse(array('status' => 401, 'body' => json_encode(array('blad' => array('kod' => 'brak_klucza')))));
-		$fingerprint = hash('sha256', Board::KEY);
-		self::assertFalse($this->board->report_queue->texts_relayed_under($fingerprint), 'released by the refusal');
-
+		$this->relayAndRefuse(self::unknownKey());
 		$this->gateway->refuse(503, 'magazyn_niedostepny', 30);
 		$this->cron(time() + 3700);
-		$withdrawal = array_values($this->board->report_queue->open_withdrawals())[0];
-		self::assertSame(array('magazyn_niedostepny', '2'), array($withdrawal['error_code'], (string) $withdrawal['attempts']), 'the retry was answered 503');
+		self::assertSame('magazyn_niedostepny', array_values($this->board->report_queue->open_withdrawals())[0]['error_code']);
 
 		$this->save(array('minos_api_key' => self::KEY_B, 'minos_consent' => '0'));
 
-		self::assertSame(Board::KEY, $this->board->settings->api_key(), 'the key stays');
+		self::assertSame(self::KEY_B, $this->board->settings->api_key());
+		$this->cron(time() + 7400);
+		self::assertCount(1, $this->board->report_queue->open_withdrawals());
+	}
+
+	/**
+	 * With the consent on there is no withdrawal to be refused: the refusal of a post says that the
+	 * key is unknown, and the new one is accepted at once. What the old one relayed is withdrawn
+	 * under it, and the consent stands for the new one.
+	 */
+	public function testAKeyRefusedForAPostIsReplacedAtOnceWithTheConsentOn(): void
+	{
+		$this->consent(true);
+		$id = $this->judged('zablokowane');
+		$this->asModerator();
+		$this->restore($id);
+		$this->cron();
+		$save = array('minos_api_key' => self::KEY_B, 'minos_consent' => '1');
+		$this->gateway->refuse(403, 'brak_webhooka');
+		$this->board->posting('Wpis przed odmową.');
+		$this->save($save);
+		self::assertSame(Board::KEY, $this->board->settings->api_key(), 'only an unknown key is released');
+
+		$this->gateway->refuse(401, 'brak_klucza');
+		$this->board->posting('Wpis po unieważnieniu klucza.');
+		$this->save($save);
+		self::assertSame(self::KEY_B, $this->board->settings->api_key());
+
+		$this->cron(time() + 300);
+		self::assertSame(array(hash('sha256', Board::KEY)), array_column($this->board->report_queue->open_withdrawals(), 'key_fp'));
+		self::assertTrue($this->board->settings->consent());
+	}
+
+	public function testAnAcceptanceAfterTheRefusalLocksTheKeyAgain(): void
+	{
+		$this->consent(true);
+		$id = $this->judged('zablokowane');
+		$this->asModerator();
+		$this->restore($id);
+		$this->cron();
+		$this->gateway->refuse(401, 'brak_klucza');
+		$this->board->posting('Odrzucony wpis.');
+		$this->board->posting('Przyjęty wpis.');
+
+		$this->save(array('minos_api_key' => self::KEY_B, 'minos_consent' => '1'));
+
+		self::assertSame(Board::KEY, $this->board->settings->api_key(), 'the key works: it can take the texts back');
 	}
 
 	/**
@@ -383,7 +433,8 @@ final class ReviewFixesTest extends ReportCase
 	{
 		$refusal = array('status' => 401, 'body' => json_encode(array('blad' => array('kod' => 'brak_klucza'))));
 		$this->relayAndRefuse($refusal);
-		// A text leaves under the key after the first refusal (the key works after all).
+		$first = array_values($this->board->report_queue->open_withdrawals())[0]['refused_at'];
+		// A text leaves under the key after the first refusal.
 		$report = array_values($this->board->report_queue->reports_of('phpbb:' . $this->post))[0];
 		$this->board->report_queue->mark_relayed((int) $report['report_id'], time() + 60, hash('sha256', Board::KEY));
 
@@ -394,8 +445,161 @@ final class ReviewFixesTest extends ReportCase
 
 		$withdrawal = array_values($this->board->report_queue->open_withdrawals())[0];
 		self::assertSame(401, (int) $withdrawal['http_status'], 'refused as an unknown key again');
+		self::assertSame($first, $withdrawal['refused_at'], 'the 30 days count from the first refusal');
 		$this->save(array('minos_api_key' => self::KEY_B, 'minos_consent' => '0'));
-		self::assertSame(Board::KEY, $this->board->settings->api_key(), 'the text sent after the first refusal keeps the lock');
+		self::assertSame(self::KEY_B, $this->board->settings->api_key(), 'whatever was answered since the first refusal');
+		$this->assertOldWithdrawalGoesOnToItsEnd(time() + 4 * 86400 + 300);
+	}
+
+	/**
+	 * What protects a relayed text once its key was replaced: the record and the withdrawal stay
+	 * under the old key, are told on every ACP page, and end, once and told, 30 days after the
+	 * replacement was found - although the refusal came earlier.
+	 *
+	 * @param int $found When the next run comes.
+	 * @return void
+	 */
+	private function assertOldWithdrawalGoesOnToItsEnd(int $found): void
+	{
+		$queue = $this->board->report_queue;
+		$old = hash('sha256', Board::KEY);
+		$sent = count($this->sentWithdrawals());
+		$this->cron($found);
+		$this->cron($found + 30 * 86400 - 60);
+		self::assertSame(array($old), array_keys(array_flip(array_column($queue->open_withdrawals(), 'key_fp'))));
+		self::assertArrayHasKey($old, $queue->relayed());
+		self::assertGreaterThan(0, $queue->withdrawal_troubles($this->board->settings->key_fingerprint())['refused']);
+		self::assertSame(array(), $this->board->log->of('LOG_MINOS_WITHDRAWALS_DROPPED'));
+
+		$this->cron($found + 30 * 86400 + 60);
+		self::assertSame(array(), $queue->open_withdrawals());
+		self::assertSame(array(), $queue->relayed());
+		$this->cron($found + 70 * 86400);
+		self::assertSame(array(), $queue->open_withdrawals());
+		self::assertCount(1, $this->board->log->of('LOG_MINOS_WITHDRAWALS_DROPPED'), 'told once');
+		self::assertGreaterThan(0, $this->board->settings->withdrawal_ended());
+		self::assertCount($sent, $this->sentWithdrawals(), 'never under another key');
+	}
+
+	/**
+	 * What may follow the first `brak_klucza` with the consent on and says nothing about the key.
+	 *
+	 * @return array<string,array{0:string}>
+	 */
+	public static function whatFollowsTheRefusal(): array
+	{
+		return array(
+			'a report with a text answered 503'     => array('report 503'),
+			'a report with a text not answered'     => array('report lost'),
+			'a 200 that is not the gateway\'s'      => array('report page'),
+			'a post answered 401 by a proxy'        => array('proxy'),
+			'another profile saved with the old key' => array('profile'),
+			'the page saved as it is'               => array('save'),
+			'the consent switched off and on, then a report not answered' => array('consent'),
+		);
+	}
+
+	/**
+	 * A forum with a revoked key can enter a new one at once, and it stays so until the gateway
+	 * accepts something under the old one.
+	 *
+	 * @dataProvider whatFollowsTheRefusal
+	 */
+	public function testARevokedKeyCanBeReplacedWhateverFollowsItsFirstRefusal(string $then): void
+	{
+		$this->consent(true);
+		$this->post = $this->judged('zablokowane');
+		$second = $this->judged('zablokowane');
+		$this->asModerator();
+		$this->restore($this->post);
+		if ($then !== 'consent')
+		{
+			// Its report waits from the first run on: it is answered 503.
+			$this->restore($second);
+			$this->gateway->script[] = self::counted();
+			$this->gateway->refuse(503, 'magazyn_niedostepny');
+		}
+		$this->cron();
+		$this->gateway->refuse(401, 'brak_klucza');
+		if ($then === 'consent')
+		{
+			$this->save(array('minos_consent' => '0'));
+			$this->cron(time() + 5);
+			$this->save(array('minos_consent' => '1'));
+			$this->restore($second);
+		}
+		else
+		{
+			$this->board->posting('Wpis po unieważnieniu klucza.');
+		}
+		$now = time() + 400;
+		$answers = array('report 503' => array('status' => 503, 'body' => '{"blad":{"kod":"magazyn_niedostepny"}}'),
+			'report page' => array('status' => 200, 'body' => '<html>Zaloguj się</html>'), 'report lost' => null, 'consent' => null);
+		if (array_key_exists($then, $answers))
+		{
+			$this->gateway->script[] = $answers[$then];
+			$reports = count($this->sentReports());
+			$this->cron($now);
+			self::assertCount($reports + 1, $this->sentReports());
+			self::assertArrayHasKey('tekst', $this->sentReports()[$reports]['body']);
+		}
+		else if ($then === 'proxy')
+		{
+			$this->gateway->script[] = array('status' => 401, 'body' => '<html>Unauthorized</html>');
+			$this->board->posting('Kolejny wpis.');
+			self::assertSame('http_401', $this->board->settings->last_error()['code'], 'shown to the administrator');
+		}
+		else
+		{
+			$this->save($then === 'profile' ? array('minos_profile' => 'forum_teen') : array());
+		}
+		self::assertNotSame(array(), $this->board->report_queue->relayed());
+
+		$this->save(array('minos_api_key' => self::KEY_B, 'minos_consent' => '1'));
+
+		self::assertSame(self::KEY_B, $this->board->settings->api_key());
+		$this->cron($now + 7200);
+		self::assertSame(hash('sha256', Board::KEY), array_values($this->board->report_queue->open_withdrawals())[0]['key_fp'], 'its texts are not forgotten');
+	}
+
+	/**
+	 * The gateway knows the key after all: whatever it accepts ends the release.
+	 *
+	 * @testWith ["post"]
+	 *           ["report"]
+	 *           ["withdrawal"]
+	 */
+	public function testAnythingTheGatewayAcceptsUnderTheKeyEndsTheRelease(string $what): void
+	{
+		$fingerprint = hash('sha256', Board::KEY);
+		$this->consent(true);
+		$id = $this->judged('zablokowane');
+		$this->asModerator();
+		$this->restore($id);
+		$this->gateway->refuse(503, 'magazyn_niedostepny');
+		$this->cron();
+		$this->gateway->refuse(401, 'brak_klucza');
+		$this->board->posting('Odrzucony wpis.');
+		self::assertGreaterThan(0, $this->board->settings->key_unknown_since($fingerprint));
+		if ($what === 'post')
+		{
+			$this->board->posting('Przyjęty wpis.');
+		}
+		else if ($what === 'report')
+		{
+			$reports = count($this->sentReports());
+			$this->cron(time() + 400);
+			self::assertCount($reports + 1, $this->sentReports());
+		}
+		else
+		{
+			$this->board->reporter->withdraw_one('phpbb:' . $id, time());
+			$this->cron();
+			self::assertCount(1, $this->sentWithdrawals());
+		}
+
+		self::assertSame(0, $this->board->settings->key_unknown_since($fingerprint));
+		self::assertNull($this->board->settings->last_error(), 'and so does the refusal shown');
 	}
 
 	/** @var int */

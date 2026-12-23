@@ -256,13 +256,13 @@ final class ReportRoutesTest extends TestCase
 			'MINOS_MOCK_WEBHOOK_URL' => 'http://127.0.0.1:9/minos/webhook',
 		));
 		$this->board->configure(array(settings::GATEWAY_URL => "http://127.0.0.1:{$other}"), array(settings::API_KEY => Config::DEFAULT_KEY));
-		self::assertTrue($this->board->report_queue->texts_relayed_under($fingerprint), 'locked until the 401');
+		self::assertSame(0, $this->board->settings->key_unknown_since($fingerprint), 'locked until the 401');
 		$this->sweep(5);
 
 		$open = array_values($this->board->report_queue->open_withdrawals());
 		self::assertCount(1, $open);
 		self::assertSame(array(401, 'brak_klucza'), array((int) $open[0]['http_status'], $open[0]['error_code']));
-		self::assertFalse($this->board->report_queue->texts_relayed_under($fingerprint),
+		self::assertGreaterThan(0, $this->board->settings->key_unknown_since($fingerprint),
 			'the gateway does not know the key: nothing else can confirm the withdrawal, so the key may be replaced');
 	}
 

@@ -162,6 +162,7 @@ class acp
 				if (!$errors)
 				{
 					$saved = true;
+					$this->settings->forget_withdrawal_ended((int) $this->request->variable('minos_withdrawal_ended', 0));
 					if ($this->settings->leaving_interrupted(time()))
 					{
 						// The administrator goes on using the extension: the reports may leave again.
@@ -210,9 +211,13 @@ class acp
 			'S_MINOS_SAVED'         => $saved,
 			'S_MINOS_ERROR'         => (bool) $messages,
 			'ERROR_MSG'             => self::escape(implode('<br>', $messages), true),
-			'S_MINOS_READY'         => $this->settings->is_ready(),
+			'S_MINOS_READY'         => $this->settings->is_ready() && !$this->settings->refused(),
+			'S_MINOS_REFUSED'       => $this->settings->is_ready() && $this->settings->refused(),
+			'MINOS_REFUSED'         => ($last_error !== null) ? self::escape($this->language->lang('MINOS_ACP_REFUSED', $last_error['status'] . ' ' . $last_error['code'])) : '',
 			'S_MINOS_ENABLED'       => $this->settings->enabled(),
 			'MINOS_NOT_READY'       => self::escape($this->language->lang('MINOS_ACP_NOT_READY', $this->problems_text())),
+			'S_MINOS_NEW_MEMBERS'   => $this->settings->new_member_limit() > 0,
+			'MINOS_NEW_MEMBERS'     => self::escape($this->language->lang('MINOS_ACP_NEW_MEMBERS', $this->settings->new_member_limit())),
 			'MINOS_GATEWAY_URL'     => self::escape($this->shown_url()),
 			'MINOS_KEY_HINT'        => self::escape($this->settings->key_hint()),
 			'MINOS_SECRET_HINT'     => self::escape($this->settings->secret_hint()),
@@ -224,8 +229,10 @@ class acp
 			'MINOS_PAUSE'           => ($pause !== null) ? self::escape($this->pause_text($pause)) : '',
 			'S_MINOS_LAST_ERROR'    => $last_error !== null,
 			'MINOS_LAST_ERROR'      => ($last_error !== null) ? self::escape($last_error['status'] . ' ' . $last_error['code']) : '',
+			'MINOS_LAST_ERROR_EXPLAIN' => ($last_error !== null) ? self::escape($this->language->lang('MINOS_LAST_ERROR_EXPLAIN_' . strtoupper($last_error['route']))) : '',
 			'MINOS_LAST_ERROR_HELP' => ($last_error !== null) ? self::escape($this->error_help($last_error['code'])) : '',
 			'MINOS_LAST_ERROR_TIME' => ($last_error !== null) ? $this->user->format_date($last_error['time']) : '',
+			'MINOS_WITHDRAWAL_ENDED' => $this->settings->withdrawal_ended(),
 			'S_MINOS_CONSENT'       => $this->settings->consent(),
 			'S_MINOS_TEXT_LOST'     => $text_lost > 0,
 			'MINOS_TEXT_LOST'       => ($text_lost > 0) ? self::escape($this->language->lang('MINOS_TEXT_LOST', $this->user->format_date($text_lost))) : '',
@@ -329,7 +336,11 @@ class acp
 
 	/**
 	 * Whether a key is being replaced that texts were relayed under, with no confirmed
-	 * withdrawal of them yet.
+	 * withdrawal of them yet. Not of a key the gateway said it does not know (`401` with its own
+	 * `brak_klucza`), until it accepts something under it: the administrator of a revoked key
+	 * can enter a new one at once, and the old key's withdrawal goes on to its end
+	 * ({@see report_store::end_replaced}). Nothing else releases it - not a `403`, not a `401`
+	 * that is not the gateway's (a proxy, a firewall, HTML): that fails closed.
 	 *
 	 * @param string $new_key The key the form carries ('' keeps the current one).
 	 * @return bool
@@ -338,6 +349,7 @@ class acp
 	{
 		$current = $this->settings->key_fingerprint();
 		return $new_key !== '' && $current !== '' && !hash_equals($current, hash('sha256', $new_key))
+			&& $this->settings->key_unknown_since($current) === 0
 			&& $this->reports->texts_relayed_under($current);
 	}
 

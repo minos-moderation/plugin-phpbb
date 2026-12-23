@@ -82,6 +82,9 @@ class forum
 	/** Marks a block's edge while a text is read; never in phpBB's XML (not an XML character). */
 	const BREAK_MARK = "\x00";
 
+	/** Marks where an attribute's text belongs while a text is read; no XML character either. */
+	const ATTRIBUTE_MARK = "\x01";
+
 	/** What separates a title from the post's text in the text sent: a blank line. */
 	const TITLE_SEPARATOR = "\n\n";
 
@@ -233,11 +236,12 @@ class forum
 	 * smiley stay as the text a reader sees (a bare address too); a link with a blank label
 	 * adds nothing. An image, an inline attachment or a video adds no text: the address or
 	 * file name inside it is not what a reader reads (the plugins' shared rule F7), so a post
-	 * of only such things has no text to assess. The text of `title` and `alt` attributes is
-	 * kept, after the text, when there is other text: words can hide there as well, but they
-	 * never make a text to assess alone. A stored text that is not phpBB's XML (phpBB 3.0's
-	 * storage, before the reparser converted it) is read with its markup, so that nothing in it
-	 * is hidden: a whole reading, with markup to spare. A text that is marked as phpBB's XML
+	 * of only such things has no text to assess. The text of a `title` or `alt` attribute is
+	 * kept beside its word, when there is other text (shared rule S1): words can hide there as
+	 * well, but they never make a text to assess alone. "Beside" is after the whole word, so that
+	 * an attribute on a part of it does not break the word a reader sees. A stored text that is
+	 * not phpBB's XML (phpBB 3.0's storage, before the reparser converted it) is read with its
+	 * markup, so that nothing in it is hidden: a whole reading, with markup to spare. A text that is marked as phpBB's XML
 	 * ({@see XML_MARK}, phpBB's own test in `generate_text_for_display()`) but does not parse
 	 * is a failed extraction, not an empty text and not a text to read some other way (shared
 	 * rule F7): null, and the post gets the failure mode with nothing sent. The text is NOT
@@ -269,21 +273,15 @@ class forum
 		else
 		{
 			$attributes = array();
-			$text = $this->node_text($dom->documentElement, $attributes);
+			$marked = $this->node_text($dom->documentElement, $attributes);
+			// A title or alt goes with the text it sits beside, never alone (F7).
+			$text = self::place_attributes($marked, self::is_blank(self::place_attributes($marked, array())) ? array() : $attributes);
 			// A block boundary is one line break, unless the author's own line breaks are there.
 			// (The pattern names the mark as \x00: PHP before 8.2 refuses a NUL byte in a pattern.)
 			$text = (string) preg_replace_callback('/[\x00\n]+/', function (array $m) {
 				$lines = substr_count($m[0], "\n");
 				return str_repeat("\n", max(1, $lines));
 			}, $text);
-			// A title or alt goes with the text it sits beside, never alone (F7).
-			if (!self::is_blank($text))
-			{
-				foreach ($attributes as $attribute)
-				{
-					$text .= "\n" . $attribute;
-				}
-			}
 		}
 		$text = str_replace(array("\r\n", "\r"), "\n", $text);
 		if (self::is_blank($text))
@@ -293,6 +291,28 @@ class forum
 		}
 		$trimmed = preg_replace('/^[\s\p{Z}]+|[\s\p{Z}]+$/u', '', $text);
 		return is_string($trimmed) ? $trimmed : trim($text);
+	}
+
+	/**
+	 * Puts each attribute's text after the word its mark stands in or behind.
+	 *
+	 * @param string            $text       A text with {@see ATTRIBUTE_MARK}s.
+	 * @param array<int,string> $attributes Their texts, in the marks' order; one that is missing
+	 *     leaves nothing.
+	 * @return string The text without the marks; with no word of an attribute when the pattern
+	 *     fails (a word with thousands of marks): what the reader sees is never lost.
+	 */
+	protected static function place_attributes($text, array $attributes)
+	{
+		$next = 0;
+		$placed = preg_replace_callback('/[^\s\x00\x01]*(?:\x01[^\s\x00\x01]*)+/', static function (array $m) use ($attributes, &$next) {
+			$count = substr_count($m[0], self::ATTRIBUTE_MARK);
+			$words = array_slice($attributes, $next, $count);
+			$next += $count;
+			array_unshift($words, str_replace(self::ATTRIBUTE_MARK, '', $m[0]));
+			return implode(' ', array_filter($words, 'strlen'));
+		}, $text);
+		return is_string($placed) ? $placed : str_replace(self::ATTRIBUTE_MARK, '', $text);
 	}
 
 	/**
@@ -310,7 +330,8 @@ class forum
 
 	/**
 	 * The text of an element of phpBB's stored XML, with a {@see BREAK_MARK} at each block's
-	 * edges; collects the `title` and `alt` attributes on the way, in document order.
+	 * edges and an {@see ATTRIBUTE_MARK} after each element's text for every `title` and `alt` it
+	 * has; collects their texts on the way, in the marks' order.
 	 *
 	 * @param \DOMNode         $node       The element.
 	 * @param array<int,string> $attributes The attributes' texts found so far.
@@ -330,19 +351,20 @@ class forum
 			{
 				continue;
 			}
+			$inner = $this->node_text($child, $attributes);
+			if (in_array($child->nodeName, self::MEDIA_ELEMENTS, true))
+			{
+				// Seen as an image, a file or a video: only what its attributes say stays.
+				$inner = str_repeat(self::ATTRIBUTE_MARK, substr_count($inner, self::ATTRIBUTE_MARK));
+			}
 			foreach ($child->attributes as $attribute)
 			{
 				$value = in_array($attribute->nodeName, array('title', 'alt'), true) ? trim($attribute->nodeValue) : '';
 				if ($value !== '')
 				{
 					$attributes[] = $value;
+					$inner .= self::ATTRIBUTE_MARK;
 				}
-			}
-			$inner = $this->node_text($child, $attributes);
-			if (in_array($child->nodeName, self::MEDIA_ELEMENTS, true))
-			{
-				// Seen as an image, a file or a video; its own title or alt were collected above.
-				continue;
 			}
 			if ($child->nodeName === 'QUOTE')
 			{
@@ -1129,8 +1151,32 @@ class forum
 	}
 
 	/**
-	 * Writes into the error log that withdrawals of consent that could never do anything were
-	 * forgotten: how many and of which scope only, never a key, a fingerprint or an id.
+	 * Writes into the error log that the gateway did not confirm a withdrawal of consent and it is
+	 * sent again: the answer's code only.
+	 *
+	 * @param string $code The code, or the extension's own label (`network`, `http_502`).
+	 * @return void
+	 */
+	public function log_withdrawal_unconfirmed($code)
+	{
+		$this->log->add('critical', ANONYMOUS, '', 'LOG_MINOS_WITHDRAWAL_UNCONFIRMED', false, array((string) $code));
+	}
+
+	/**
+	 * Writes into the error log that withdrawals of consent wait for a key that is not the forum's
+	 * any more: how many.
+	 *
+	 * @param int $count How many.
+	 * @return void
+	 */
+	public function log_withdrawals_waiting($count)
+	{
+		$this->log->add('critical', ANONYMOUS, '', 'LOG_MINOS_WITHDRAWALS_WAITING', false, array((int) $count));
+	}
+
+	/**
+	 * Writes into the error log that withdrawals of consent nobody can confirm ended unconfirmed:
+	 * how many and of which scope only, never a key, a fingerprint or an id.
 	 *
 	 * @param int    $count How many.
 	 * @param string $scope `all` or `id`.
@@ -1143,7 +1189,7 @@ class forum
 
 	/**
 	 * Writes into the error log that withdrawals of consent that cover nothing were dropped: no
-	 * text left under their key, and another key has replaced it.
+	 * text left under their key, and it is not the forum's any more.
 	 *
 	 * @param int $count How many.
 	 * @return void

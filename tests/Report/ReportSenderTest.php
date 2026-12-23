@@ -259,6 +259,7 @@ final class ReportSenderTest extends ReportCase
 		self::assertCount(1, $this->sentReports());
 		self::assertSame(array('refused', $code), array($this->reports($id)[0]['status'], $this->reports($id)[0]['error_code']));
 		self::assertSame($code, $this->board->settings->last_error()['code'], 'told to the administrator');
+		self::assertSame(settings::ROUTE_REPORTS, $this->board->settings->last_error()['route']);
 		self::assertCount(1, $this->board->log->of('LOG_MINOS_GATEWAY_REFUSED'));
 		self::assertStringNotContainsString(\minos\moderation\tests\Fake\Board::KEY, serialize($this->board->log->entries));
 	}

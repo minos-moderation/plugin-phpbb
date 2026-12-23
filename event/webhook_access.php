@@ -14,7 +14,8 @@ use Symfony\Component\EventDispatcher\EventSubscriberInterface;
 use Symfony\Component\HttpFoundation\Request;
 
 /**
- * Lets the gateway's deliveries through while the board is disabled.
+ * Lets the gateway's deliveries through while the board is disabled, and has them sent again
+ * while phpBB is being updated.
  *
  * `app.php` runs `user::setup()` before any route; on a disabled board ("Disable board",
  * `board_disable`) and on a board over its load limit (`limit_load`) it answers a guest -
@@ -33,8 +34,13 @@ use Symfony\Component\HttpFoundation\Request;
  * PHP's built-in server, Apache and nginx alike, and `/app.php` (under the board's path)
  * when URL rewriting sends `/minos/webhook` there, as phpBB's `.htaccess` and nginx sample
  * do; a server that leaves the path in it gives another name, and the webhook stays closed.
- * No other script, route or method passes. The check for phpBB's `install/` directory (an
- * update of phpBB in progress) still answers the webhook with phpBB's page: see the README.
+ * No other script, route or method passes.
+ *
+ * phpBB's check for its `install/` directory (an update of phpBB in progress) has no way past it,
+ * and the board must not work on its tables then. Its page would go out with `200`, so the
+ * answer's status is set to `503` first: the gateway delivers again (shared rule F10). Where phpBB
+ * lets the request through all the same (`allow_install_dir`), the webhook's own answer sets its
+ * own status.
  *
  * Kept apart from {@see listener}: phpBB triggers `core.user_setup` on every page, and this
  * needs nothing but the request and the configuration.
@@ -53,12 +59,17 @@ class webhook_access implements EventSubscriberInterface
 	/** @var \phpbb\config\config */
 	protected $config;
 
+	/** @var string */
+	protected $root_path;
+
 	/**
-	 * @param Request              $request The current request (phpBB's `symfony_request`).
-	 * @param \phpbb\config\config $config  The board's configuration.
+	 * @param Request              $request   The current request (phpBB's `symfony_request`).
+	 * @param \phpbb\config\config $config    The board's configuration.
+	 * @param string               $root_path phpBB's root path.
 	 */
-	public function __construct(Request $request, \phpbb\config\config $config)
+	public function __construct(Request $request, \phpbb\config\config $config, $root_path)
 	{
+		$this->root_path = $root_path;
 		$this->request = $request;
 		$this->config = $config;
 	}
@@ -92,5 +103,9 @@ class webhook_access implements EventSubscriberInterface
 			define('SKIP_CHECK_DISABLED', true);
 		}
 		$this->config['limit_load'] = '0';
+		if (is_dir($this->root_path . 'install'))
+		{
+			http_response_code(503);
+		}
 	}
 }
