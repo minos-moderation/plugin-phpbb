@@ -131,15 +131,16 @@ class reporter
 	}
 
 	/**
-	 * Takes the consent back for every report (R6): queued until the gateway confirms, with
-	 * the text every waiting report holds deleted.
+	 * Takes the consent back for every report (R6), under the current key and every other key a
+	 * text left under: queued until the gateway confirms, with the text every waiting report
+	 * holds deleted.
 	 *
 	 * @param int $now Unix seconds.
 	 * @return void
 	 */
 	public function withdraw_all($now)
 	{
-		$this->reports->queue_withdrawal(report_store::ALL, '', $now, $this->settings->key_fingerprint());
+		$this->reports->withdraw_everything($this->settings->key_fingerprint(), $now);
 	}
 
 	/**

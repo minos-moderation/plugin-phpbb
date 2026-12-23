@@ -29,12 +29,16 @@ $lang = array_merge($lang, array(
 	'MINOS_PROBLEM_API_KEY'        => 'brak poprawnego klucza API',
 	'MINOS_PROBLEM_WEBHOOK_SECRET' => 'brak poprawnego sekretu webhooka',
 
+	// Shown on every ACP page after a disabling of the extension that never finished.
+	'MINOS_LEAVING_NOTICE'         => 'Minos: wyłączanie rozszerzenia zostało przerwane. phpBB nadal ma je za włączone i posty są oceniane, ale zgłoszenia błędnych werdyktów nie są wysyłane. Dokończ wyłączanie (Dostosuj → Zarządzaj rozszerzeniami) albo, aby dalej używać rozszerzenia, zapisz jego ustawienia: Rozszerzenia → Minos → Ustawienia moderacji.',
+
 	'LOG_MINOS_SETTINGS_UPDATED' => '<strong>Zmieniono ustawienia rozszerzenia Minos</strong>',
 	'LOG_MINOS_SUPPORT_REPORT_FAILED' => '<strong>Minos: nie udało się zgłosić moderatorom postu z sygnałem wsparcia</strong><br />» post %1$s, kod %2$s; widoczność postu bez zmian, sygnał widać w dzienniku moderatorów',
 	'LOG_MINOS_SUPPORT_POST_GONE' => '<strong>Minos: sygnał wsparcia dla postu, którego już nie ma</strong><br />» post %s; usunięto go przed werdyktem, więc nie można go zgłosić moderatorom',
 	'LOG_MINOS_SUPPORT_LOST'      => '<strong>Minos: sygnał wsparcia nie dotarł do moderatorów</strong><br />» post %s; werdykt dla tekstu sprzed poprawki postu nie zostanie doręczony ponownie, sprawdź ten post',
 	'LOG_MINOS_ROW_FAILED'       => '<strong>Minos: nie udało się obsłużyć postu</strong><br />» krok %1$s, post %2$s; ponowna próba w kolejnym przebiegu zadania cron',
 	'LOG_MINOS_WITHDRAWALS_DROPPED' => '<strong>Minos: zapomniano wycofania zgody, których nie da się już wysłać</strong><br />» liczba %1$s, zakres %2$s (klucz odrzucony przez bramę jako nieznany)',
+	'LOG_MINOS_WITHDRAWALS_VOID' => '<strong>Minos: zakończono wycofania zgody, które niczego nie obejmowały</strong><br />» liczba %1$s (pod zastąpionym kluczem nie wysłano żadnego tekstu)',
 	'LOG_MINOS_GATEWAY_REFUSED'  => '<strong>Minos: brama odrzuciła żądanie</strong><br />» HTTP %1$s, kod %2$s',
 	'LOG_MINOS_POST_PUBLISHED'   => '<strong>Minos opublikował post</strong><br />» %s',
 	'LOG_MINOS_POST_PUBLISHED_FAIL_OPEN' => '<strong>Minos opublikował post bez oceny (tryb awarii fail-open)</strong><br />» %s',

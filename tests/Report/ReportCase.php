@@ -121,6 +121,78 @@ abstract class ReportCase extends TestCase
 	}
 
 	/**
+	 * A post's report taken by a run and on its way with its text under the current key, its
+	 * answer still to come.
+	 *
+	 * @param int $post_id The post.
+	 * @param int $now     Unix seconds.
+	 * @return int The report's id.
+	 */
+	protected function onItsWay(int $post_id, int $now): int
+	{
+		$id = (int) $this->reports($post_id)[0]['report_id'];
+		self::assertTrue($this->board->report_queue->claim_report($id, $now));
+		$this->board->report_queue->mark_relayed($id, $now, $this->board->settings->key_fingerprint());
+		return $id;
+	}
+
+	/**
+	 * A reported post: blocked by the gateway, restored by a moderator.
+	 *
+	 * @param string $text The post's text.
+	 * @return int The post id.
+	 */
+	protected function wronglyBlocked(string $text = 'Zwykły testowy wpis o pogodzie.'): int
+	{
+		$this->board->user->data['user_id'] = Board::USER;
+		$id = $this->judged('zablokowane', array(), $text);
+		$this->asModerator();
+		$this->restore($id);
+		return $id;
+	}
+
+	/**
+	 * What the reports' requests were, in order: `REP(id)`, `REP(id+TEXT)`, `WD(all)`, `WD(id)`.
+	 *
+	 * @return array<int,string>
+	 */
+	protected function trace(): array
+	{
+		$trace = array();
+		foreach ($this->gateway->requests as $request)
+		{
+			$body = json_decode($request['body'], true);
+			if (substr($request['url'], -10) === '/wycofanie')
+			{
+				$trace[] = 'WD(' . (isset($body['wszystkie']) ? 'all' : $body['id']) . ')';
+			}
+			else if (substr($request['url'], -11) === '/zgloszenia')
+			{
+				$trace[] = 'REP(' . $body['id'] . (isset($body['tekst']) ? '+TEXT' : '') . ')';
+			}
+		}
+		return $trace;
+	}
+
+	/** The gateway's confirmation of a withdrawal. */
+	protected static function confirmed(): array
+	{
+		return array('status' => 200, 'body' => json_encode(array('wycofano' => true)));
+	}
+
+	/** The gateway's `200` for a report whose text the review took. */
+	protected static function counted(): array
+	{
+		return array('status' => 200, 'body' => json_encode(array('zliczone' => true, 'przekazanie' => 'przekazane')));
+	}
+
+	/** The gateway's refusal of a key it does not know. */
+	protected static function unknownKey(): array
+	{
+		return array('status' => 401, 'body' => json_encode(array('blad' => array('kod' => 'brak_klucza', 'komunikat' => 'Odmowa (test).'))));
+	}
+
+	/**
 	 * The cron task at a moment.
 	 *
 	 * @param int|null $now Unix seconds; now by default.

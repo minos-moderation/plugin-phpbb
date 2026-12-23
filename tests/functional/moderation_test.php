@@ -120,7 +120,8 @@ class moderation_test extends \phpbb_functional_test_case
 		$this->assertTrue($this->tools()->sql_table_exists('phpbb_minos_pending'));
 		$this->assertTrue($this->tools()->sql_table_exists('phpbb_minos_reports'));
 		$this->assertTrue($this->tools()->sql_table_exists('phpbb_minos_withdrawals'));
-		$this->assertSame(10, $this->count_rows(MIGRATIONS_TABLE, "migration_name LIKE '%minos%moderation%migrations%'"), 'every migration ran');
+		$this->assertTrue($this->tools()->sql_table_exists('phpbb_minos_relayed'));
+		$this->assertSame(11, $this->count_rows(MIGRATIONS_TABLE, "migration_name LIKE '%minos%moderation%migrations%'"), 'every migration ran');
 		$config = $this->config_rows();
 		$this->assertSame('0', $config['minos_moderation_enabled'][0], 'a fresh installation starts switched off');
 		$this->assertSame('0', $config['minos_moderation_consent'][0], 'and without the consent to send a text');
@@ -430,17 +431,94 @@ class moderation_test extends \phpbb_functional_test_case
 		$this->assertSame(0, $this->count_rows(POSTS_TABLE, "post_subject = 'Minos test closed post'"), 'nothing is posted');
 	}
 
+	public function test_disabling_withdraws_the_consent_and_tells_when_it_is_not_confirmed(): void
+	{
+		$this->configure();
+		$this->set_config('minos_moderation_consent', '1');
+		$this->set_config('minos_moderation_gateway_url', 'http://127.0.0.1:' . self::free_port());
+
+		$message = $this->run_extension_action('disable');
+
+		$this->assertStringContainsString($this->lang('EXTENSION_DISABLE_SUCCESS'), $message, 'never blocked');
+		$this->assertStringContainsString('Minos: brama nie potwierdziła wycofania zgody', $message, 'and never silent');
+		$this->assertStringContainsString('Wyłączone rozszerzenie nie ponowi wycofania.', $this->error_log(), 'readable though the extension is disabled');
+		$this->assertSame(1, $this->count_rows('phpbb_minos_withdrawals', "status = 'queued' AND scope = 'all'"));
+		$this->assertGreaterThan(0, (int) $this->config_value('minos_moderation_leaving'), 'the reports are held back');
+
+		// Enabled again, the gateway answers: the cron task ends it.
+		$this->install_ext(self::EXT);
+		$this->assertSame('0', $this->config_value('minos_moderation_leaving'));
+		$this->configure();
+		$this->get_db()->sql_query('UPDATE phpbb_minos_withdrawals SET retry_at = 0');
+		$this->run_cron();
+		$this->assertSame(0, $this->count_rows('phpbb_minos_withdrawals', "status = 'queued'"), 'the mock confirmed it');
+
+		// Confirmed at once: nothing to tell.
+		$this->set_config('minos_moderation_consent', '1');
+		$this->assertStringNotContainsString('Minos', $this->run_extension_action('disable'));
+		$this->assertSame(0, $this->count_rows('phpbb_minos_withdrawals', "status = 'queued'"));
+		$this->install_ext(self::EXT);
+	}
+
+	public function test_an_interrupted_disabling_is_told_on_every_acp_page_until_the_settings_are_saved(): void
+	{
+		$this->configure();
+		$notice = 'Minos: wyłączanie rozszerzenia zostało przerwane.';
+		$this->login();
+		$this->admin_login();
+		$this->assertStringNotContainsString($notice, self::request('GET', 'adm/index.php?sid=' . $this->sid)->text());
+
+		$this->set_config('minos_moderation_leaving', (string) (time() - 600));
+		$this->assertStringContainsString($notice, self::request('GET', 'adm/index.php?sid=' . $this->sid)->text());
+		$this->logout();
+
+		$this->configure();
+		$this->assertSame('0', $this->config_value('minos_moderation_leaving'));
+	}
+
+	public function test_an_update_from_version_0_2_0_records_the_texts_it_relayed(): void
+	{
+		$this->configure();
+		$this->disable_ext(self::EXT);
+		// The database as version 0.2.0 leaves it: its last migration is `report_queue`.
+		$db = $this->get_db();
+		$this->tools()->sql_table_drop('phpbb_minos_relayed');
+		$db->sql_query('DELETE FROM ' . CONFIG_TABLE . " WHERE config_name = 'minos_moderation_leaving'");
+		$db->sql_query('DELETE FROM ' . MIGRATIONS_TABLE . " WHERE migration_name LIKE '%relayed_texts'");
+		$fingerprint = hash('sha256', self::KEY);
+		$db->sql_query("INSERT INTO phpbb_minos_reports (assessed_text, status, key_fp, text_at, created_at) VALUES ('', 'sent', '" . $fingerprint . "', " . time() . ', ' . time() . ')');
+		$this->purge_cache();
+
+		$this->install_ext(self::EXT);
+
+		$this->assertSame(1, $this->count_rows(MIGRATIONS_TABLE, "migration_name LIKE '%relayed_texts'"));
+		$this->assertSame(1, $this->count_rows('phpbb_minos_relayed', "key_fp = '" . $fingerprint . "'"));
+		$this->assertSame('0', $this->config_value('minos_moderation_leaving'));
+
+		// The consent is off and a text is on record: the next run takes it back.
+		$this->set_config('minos_moderation_consent', '0');
+		$this->run_cron();
+		$this->assertSame(0, $this->count_rows('phpbb_minos_relayed', '1 = 1'), 'withdrawn, and confirmed by the mock');
+	}
+
 	public function test_deleting_the_data_removes_the_table_and_every_setting(): void
 	{
 		$this->configure();
 		$this->assertGreaterThan(0, $this->count_rows(CONFIG_TEXT_TABLE, "config_name LIKE 'minos\\_moderation\\_%'"), 'the key and the secret are stored');
 
 		$this->disable_ext(self::EXT);
-		$this->delete_ext_data(self::EXT);
+		// The gateway does not answer: the data goes all the same, and phpBB's own page and error
+		// log say what may be left at the review.
+		$this->set_config('minos_moderation_gateway_url', 'http://127.0.0.1:' . self::free_port());
+		$message = $this->run_extension_action('delete_data');
+		$this->assertStringContainsString('Minos: brama nie potwierdziła wycofania zgody', $message);
+		$this->assertStringContainsString('dane rozszerzenia zostały usunięte', $message);
+		$this->assertStringContainsString('dane rozszerzenia zostały usunięte', $this->error_log());
 
 		$this->assertFalse($this->tools()->sql_table_exists('phpbb_minos_pending'), 'the table is dropped');
 		$this->assertFalse($this->tools()->sql_table_exists('phpbb_minos_reports'), 'the report queue is dropped');
 		$this->assertFalse($this->tools()->sql_table_exists('phpbb_minos_withdrawals'), 'the withdrawal queue is dropped');
+		$this->assertFalse($this->tools()->sql_table_exists('phpbb_minos_relayed'), 'the record of the relayed texts is dropped');
 		$this->assertSame(0, $this->count_rows(CONFIG_TABLE, "config_name LIKE 'minos\\_moderation\\_%'"), 'no setting left');
 		$this->assertSame(0, $this->count_rows(CONFIG_TEXT_TABLE, "config_name LIKE 'minos\\_moderation\\_%'"), 'neither the key nor the secret');
 		$this->assertSame(0, $this->count_rows(MODULES_TABLE, "module_langname LIKE 'ACP\\_MINOS\\_%'"), 'no ACP page');
@@ -653,6 +731,82 @@ class moderation_test extends \phpbb_functional_test_case
 		$db = $this->get_db();
 		$db->sql_query('UPDATE ' . CONFIG_TABLE . " SET config_value = '" . $db->sql_escape($value) . "' WHERE config_name = '" . $db->sql_escape($name) . "'");
 		$this->purge_cache();
+	}
+
+	/**
+	 * @param string $name
+	 * @return string|null The value as the database holds it.
+	 */
+	protected function config_value($name)
+	{
+		$db = $this->get_db();
+		$result = $db->sql_query('SELECT config_value FROM ' . CONFIG_TABLE . " WHERE config_name = '" . $db->sql_escape($name) . "'");
+		$value = $db->sql_fetchfield('config_value');
+		$db->sql_freeresult($result);
+		return ($value === false) ? null : (string) $value;
+	}
+
+	/**
+	 * Runs the extension's cron task through phpBB's cron route.
+	 *
+	 * @return void
+	 */
+	protected function run_cron()
+	{
+		$this->set_config('minos_moderation_last_sweep', '0');
+		// The task runs after the answer, maybe not yet begun when it comes, and not at all while
+		// another run holds phpBB's lock: it has run once its mark is new and the lock is free.
+		for ($wait = 0; $wait < 100; $wait++)
+		{
+			if ($wait % 20 === 0 && $this->config_value('minos_moderation_last_sweep') === '0')
+			{
+				self::request('GET', 'app.php/cron/cron.task.minos.moderation.sweeper', array(), false);
+			}
+			if ($this->config_value('minos_moderation_last_sweep') !== '0' && $this->config_value('cron_lock') === '0')
+			{
+				return;
+			}
+			usleep(100000);
+		}
+		$this->fail('the cron task did not run');
+	}
+
+	/**
+	 * Disables the extension, or deletes its data, in phpBB's extension manager.
+	 *
+	 * @param string $action `disable` or `delete_data`.
+	 * @return string The message phpBB ends with.
+	 */
+	protected function run_extension_action($action)
+	{
+		$this->add_lang('acp/extensions');
+		$this->login();
+		$this->admin_login();
+		$crawler = self::request('GET', 'adm/index.php?i=acp_extensions&mode=main&action=' . $action . '_pre&ext_name=' . urlencode(self::EXT) . '&sid=' . $this->sid);
+		$crawler = self::submit($crawler->selectButton($this->lang('EXTENSION_' . strtoupper($action)))->form());
+		$refresh = $crawler->filter('meta[http-equiv="refresh"]');
+		while (count($refresh))
+		{
+			// "Next step", as a browser follows it (and phpBB's own `disable_ext()`).
+			preg_match('#url=.+/(adm+.+)#', $refresh->attr('content'), $match);
+			$crawler = self::request('POST', $match[1]);
+			$refresh = $crawler->filter('meta[http-equiv="refresh"]');
+		}
+		$message = $crawler->filter('div.successbox')->text();
+		$this->logout();
+		return $message;
+	}
+
+	/**
+	 * @return string phpBB's error log, as the ACP shows it.
+	 */
+	protected function error_log()
+	{
+		$this->login();
+		$this->admin_login();
+		$text = self::request('GET', 'adm/index.php?i=acp_logs&mode=critical&sid=' . $this->sid)->filter('#main')->text();
+		$this->logout();
+		return $text;
 	}
 
 	/**

@@ -43,7 +43,13 @@ Nową wersję instaluj zawsze w tej kolejności:
 2. Zastąp katalog `ext/minos/moderation/` zawartością nowej paczki (usuń stary katalog i
    rozpakuj nową paczkę na jego miejsce).
 3. **Włącz** rozszerzenie: phpBB uruchamia wtedy migracje nowej wersji (nowe ustawienia i
-   kolumny tabeli rozszerzenia). Ustawienia, klucz i sekret zostają. Zgoda na przekazywanie tekstu po aktualizacji jest wyłączona; włącza ją wyłącznie administrator.
+   kolumny tabeli rozszerzenia). Ustawienia, klucz i sekret zostają. Aktualizacja nigdy nie włącza
+   zgody na przekazywanie tekstu; włącza ją wyłącznie administrator.
+
+Jeśli forum przekazywało teksty do recenzji, krok 1 cofa zgodę w bramie (patrz „Zgłaszanie
+błędnych werdyktów”); gdy brama tego nie potwierdzi, wycofanie czeka i jest wysyłane po kroku 3.
+Aktualizacja z wersji 0.2.0 odtwarza z jej zgłoszeń i czekających wycofań zapis, pod którymi
+kluczami wysłano teksty.
 
 Nie podmieniaj plików włączonego rozszerzenia: phpBB nie uruchomi wtedy migracji, a kod nowej
 wersji odwoła się do kolumn, których nie ma w bazie (np. przy doręczeniu werdyktu na webhook),
@@ -370,12 +376,16 @@ moderatora. **Ze zgodą** („Przekazuj tekst do recenzji”: domyślnie wyłąc
 dołącza się także tekst postu dokładnie w takiej postaci, w jakiej oceniła go brama (pierwsze
 3000 znaków, razem z tytułem tematu i ankietą); brama przekazuje go do ręcznej recenzji przez
 człowieka i niczego z niego nie zachowuje. Zgoda jest sprawdzana w chwili **wysłania**
-zgłoszenia, nie jego utworzenia, a tekst, który zmienił się od oceny, nie jest wysyłany.
+zgłoszenia, nie jego utworzenia: przed każdym zgłoszeniem rozszerzenie czyta z bazy na nowo
+zgłoszenie, zgodę, włącznik i klucz, więc zgoda cofnięta w trakcie przebiegu zadania cron
+zatrzymuje teksty, które jeszcze czekają. Tekst, który zmienił się od oceny, nie jest wysyłany.
 **Co zostaje u recenzenta:** tekst przekazany do recenzji zostaje tam do końca jej okresu
 przechowywania, chyba że zgoda zostanie wycofana, zanim klucz zostanie unieważniony (poniżej).
 
 **Dane w forum.** Zgłoszenia czekające na wysłanie są w tabeli rozszerzenia
-`minos_reports` (z tekstem, jeśli jest zgoda), wycofania — w `minos_withdrawals`. Zgłoszenie jest
+`minos_reports` (z tekstem, jeśli jest zgoda), wycofania — w `minos_withdrawals`, a zapis, że pod
+kluczem wysłano tekst (odcisk SHA-256 klucza, numer zgłoszenia i chwila, bez treści) — w
+`minos_relayed`, do potwierdzenia wycofania wszystkiego pod tym kluczem. Zgłoszenie jest
 usuwane 30 dni po utworzeniu, także niewysłane i z tekstem (także przy wyłączonym
 ocenianiu); po przyjęciu zgłoszenia przez bramę jego tekst jest usuwany od razu.
 
@@ -395,41 +405,58 @@ ocenianiu i mimo błędu innego wiersza; strona ustawień pokazuje, ile czeka. B
 (np. odrzucony klucz) nie ustępuje od ponawiania: trafia na stronę ustawień i do dziennika błędów,
 a wycofanie zostaje w kolejce (próba co godzinę), więc trzeba poprawić klucz albo cofnąć zgodę u
 recenzenta ręcznie (u operatora bramy). Wycofanie czeka na zgłoszenie z tekstem, które jest
-właśnie wysyłane, i jest ponawiane po nim, jeśli było już po wycofaniu.
+właśnie wysyłane, i idzie zaraz po nim, w tym samym przebiegu. Tekst wysłany bez odpowiedzi bramy
+liczy się jako przekazany i też jest wycofywany. Wycofanie wszystkiego idzie przed wycofaniami
+pojedynczych postów. Zgodę wyłączoną poza stroną ustawień (w bazie danych, poleceniem
+`config:set`, przez przywrócenie kopii) cofa najbliższy przebieg zadania cron: usuwa czekające
+teksty i wysyła wycofanie pod każdym kluczem, pod którym wysłano tekst.
 
 **Przed zmianą klucza wycofaj zgodę.** Klucz wycofuje tylko zgłoszenia, które sam wysłał, więc
 wycofanie jest wysyłane wyłącznie pod kluczem, dla którego je zakolejkowano (rozszerzenie
 przechowuje jego odcisk SHA-256, nigdy sam klucz). Dopóki pod obecnym kluczem wysłano tekst, a
 wycofanie wszystkiego pod tym kluczem nie zostało potwierdzone, strona ustawień **odmawia zmiany
-klucza**: wyłącz zgodę, poczekaj na potwierdzenie bramy, dopiero potem zmień klucz. Gdyby klucz
+klucza**: wyłącz zgodę, poczekaj na potwierdzenie bramy, dopiero potem zmień klucz. Zgłoszenie,
+które brama odrzuciła własnym kodem błędu albo policzyła bez przekazania tekstu (`odrzucone`,
+`wylaczone`), nie blokuje klucza: tekst nie trafił do recenzji. Gdyby klucz
 został zmieniony poza stroną ustawień, wycofanie czeka na swój klucz, a strona ustawień mówi o
-tym — przywróć poprzedni klucz, a zostanie wysłane. Tylko jedna odpowiedź zdejmuje
-blokadę: `401` z kodem bramy `brak_klucza` na wycofanie (brama nie zna klucza, np. unieważniony) —
-takie wycofanie nie zostanie potwierdzone pod żadnym kluczem, więc zmiana klucza **nie jest wtedy
-blokowana**; wycofanie zostaje widoczne na stronie ustawień z komunikatem, że teksty przekazane
-pod tym kluczem trzeba wycofać u operatora bramy. Nie zdejmuje jej `403`
-(`nie_ta_powierzchnia`), `401` spoza bramy (serwer pośredniczący, zapora, HTML, inny kod) ani
-błąd serwera — blokada ustępuje wtedy dopiero po potwierdzeniu wycofania — a tekst, który wyszedł pod
-tym kluczem po pierwszej odmowie `brak_klucza`, zakłada ją z powrotem (pierwsza odmowa `brak_klucza` jest
-zapamiętana na stałe, niezależnie od późniejszych odpowiedzi). Gdy klucz został odrzucony, a potem
-zadziałał (został przywrócony), blokada trwa do usunięcia zgłoszenia z tym tekstem, czyli do 30 dni, albo do potwierdzenia
-wycofania wszystkiego zakolejkowanego już po tym tekście (wyłącz zgodę ponownie i poczekaj na
-potwierdzenie). Odniesieniem jest najwcześniejsza odmowa spośród otwartych wycofań wszystkiego
-dla tego klucza. Znane ograniczenie: pierwsze takie wycofanie jest zapominane 30 dni po
-zakolejkowaniu, a zgłoszenie z późniejszym tekstem może jeszcze istnieć — wtedy zwalnia blokadę
-samo drugie wycofanie. Blokada dotyczy tylko tekstu, który faktycznie wyszedł
-pod kluczem — zgłoszenie wysłane ponownie już bez tekstu jej nie podtrzymuje. Zgodę wyłącza się dopiero po zakolejkowaniu
-jej wycofania: gdy zapis się nie powiedzie, zgoda zostaje włączona, a ponowny zapis ponawia próbę.
+tym — przywróć poprzedni klucz, a zostanie wysłane. Wycofanie dla zastąpionego klucza, pod którym
+nie wysłano żadnego tekstu, niczego nie obejmuje i kończy się razem z kluczem (wpis w dzienniku
+błędów podaje samą liczbę).
+
+Tylko jedna odpowiedź zdejmuje blokadę bez potwierdzenia: `401` z kodem bramy `brak_klucza` na
+wycofanie (brama nie zna klucza, np. unieważniony) — takie wycofanie nie zostanie potwierdzone pod
+żadnym kluczem, więc zmiana klucza **nie jest wtedy blokowana**; wycofanie zostaje widoczne na
+stronie ustawień z komunikatem, że teksty przekazane pod tym kluczem trzeba wycofać u operatora
+bramy. Nie zdejmuje jej `403` (`nie_ta_powierzchnia`), `401` spoza bramy (serwer pośredniczący,
+zapora, HTML, inny kod) ani błąd serwera, a tekst, który wyszedł pod tym kluczem po pierwszej
+odmowie `brak_klucza`, zakłada ją z powrotem (chwila pierwszej odmowy jest zapamiętana na stałe,
+niezależnie od późniejszych odpowiedzi; odniesieniem jest najwcześniejsza odmowa spośród otwartych
+wycofań wszystkiego dla tego klucza). Gdy klucz został odrzucony, a potem zadziałał (został
+przywrócony), blokada trwa do potwierdzenia wycofania wszystkiego. Zgodę wyłącza się dopiero po
+zakolejkowaniu jej wycofania: gdy zapis się nie powiedzie, zgoda zostaje włączona, a ponowny zapis
+ponawia próbę.
 
 **Przed unieważnieniem klucza albo usunięciem rozszerzenia wycofaj zgodę** i poczekaj, aż
 strona ustawień przestanie pokazywać oczekujące wycofania: unieważniony klucz niczego nie
 wycofa, a teksty, które brama przekazała do recenzji, zostają tam do końca jej okresu
-przechowywania. Wyłączenie i **Usuń dane** w menedżerze rozszerzeń próbują wysłać wycofanie
-wszystkiego jeden raz (z krótkim limitem czasu) i nie czekają na sieć (**Usuń dane** wysyła je
-także wtedy, gdy zgłoszenie z tekstem jest właśnie w drodze — później nie będzie już okazji); jeśli brama go nie
-potwierdzi, wycofanie przepada razem z tabelą (po „Usuń dane” nikt nie ponowi go z forum), a
-teksty zostają u recenzenta aż do końca jego okresu przechowywania — wtedy trzeba je wycofać u
-operatora bramy.
+przechowywania. Menedżer rozszerzeń pilnuje tego sam, ale tylko raz i bez czekania na bramę:
+
+- **Wyłącz** najpierw zatrzymuje wysyłanie zgłoszeń (także w przebiegu zadania cron, który już
+  trwa), a potem wysyła wycofanie wszystkiego — jedno żądanie z limitem 10 sekund, najwyżej dwa,
+  gdy w tym czasie odpowiedziało zgłoszenie z tekstem. Pyta bramę, gdy zgoda jest włączona, wysłano
+  jakikolwiek tekst albo czeka wycofanie. Tekst, który był wtedy w drodze, wycofuje jeszcze raz
+  przebieg, który go wysłał.
+- **Usuń dane** wysyła wycofanie wszystkiego zawsze, gdy jest klucz — także przy wyłączonej
+  zgodzie i bez zapisu o wysłanych tekstach — przed wszystkimi pojedynczymi wycofaniami, zanim
+  znikną tabele i klucz.
+
+Żadne z nich nie jest blokowane, gdy brama nie potwierdzi wycofania (brak odpowiedzi, odmowa, tekst
+w drodze, wycofanie czekające na wcześniejszy klucz). Rozszerzenie mówi o tym wtedy w komunikacie,
+którym menedżer rozszerzeń kończy działanie, w dzienniku błędów phpBB i w konsoli
+(`bin/phpbbcli.php`). Po **Wyłącz** wycofanie zostaje w bazie, ale wyłączone rozszerzenie go nie
+ponowi: włącz je ponownie i poczekaj na potwierdzenie albo poproś operatora bramy o wycofanie
+tekstów. Po **Usuń dane** nikt go już nie ponowi z forum: teksty zostają u recenzenta do końca
+jego okresu przechowywania, chyba że wycofa je operator bramy.
 
 ## Zadanie cron
 
@@ -442,11 +469,11 @@ i sygnałem `wsparcie`, zamaskowany tekst od bramy, oryginał zamaskowanego post
 (MD5) wysłanego i opublikowanego tekstu, kod błędu oraz stan i czasy oceny. Zgłoszenia błędnych werdyktów (też te z tekstem, który czekał na wysłanie) są usuwane 30 dni po utworzeniu, a
 potwierdzone wycofania — 30 dni po potwierdzeniu; niepotwierdzone wycofanie czeka dalej (próba co
 godzinę), a zapominane jest tylko wtedy, gdy nic już nie może zrobić: wycofanie (wszystkiego albo
-jednego postu), które brama odrzuciła jako nieznany klucz (`401` `brak_klucza`), po 30 dniach od
-zakolejkowania. Takie zapomnienie trafia do dziennika błędów jako sama liczba i zakres, bez klucza.
-Wycofanie dla innego klucza niż obecny zostaje zawsze, dopóki klucz nie wróci: zgłoszenia, z których
-dałoby się poznać, że pod kluczem wysłano tekst, są usuwane po 30 dniach, więc nie ma podstaw, żeby
-takie wycofanie uznać za zbędne (kosztuje jeden wiersz na klucz). Wpisy w dzienniku
+jednego postu), które brama odrzuca jako nieznany klucz (`401` `brak_klucza`), po 30 dniach od
+pierwszej takiej odmowy, i wycofanie dla zastąpionego klucza, pod którym nie wysłano żadnego
+tekstu (gdy klucz usunięto, a nowego nie ma — po 30 dniach). Oba trafiają do dziennika błędów jako
+sama liczba, bez klucza. Wycofanie dla innego klucza niż obecny, pod którym wysłano tekst, zostaje
+zawsze, dopóki klucz nie wróci. Wpisy w dzienniku
 moderatorów phpBB (temat postu, decyzja rozszerzenia, sygnał `wsparcie`) i zgłoszenia
 rozszerzenia w panelu moderatora (z kopią postu, którą phpBB zachowuje przy każdym
 zgłoszeniu) zostają: to rejestry forum, przechowywane według zasad forum. Na forach o małym
@@ -467,7 +494,11 @@ wysyłane do oceny od nowa, z nowym czasem oczekiwania (nie trafiają od razu do
 To samo dotyczy wyłączenia albo usunięcia rozszerzenia w menedżerze rozszerzeń, z jedną
 różnicą: rozszerzenie wyłączone w menedżerze nie działa wcale, więc nie usuwa też swoich
 wpisów po 30 dniach — robi to dopiero po ponownym włączeniu, a **Usuń dane** usuwa je od razu
-(patrz „Usunięcie rozszerzenia”). Po ponownym
+(patrz „Usunięcie rozszerzenia”) — ani nie ponawia wycofań zgody (patrz „Zgłaszanie błędnych
+werdyktów”). Gdy wyłączanie zostanie przerwane (np. serwer przerwał żądanie), phpBB nadal ma
+rozszerzenie za włączone i posty są oceniane, ale zgłoszenia błędnych werdyktów nie są wysyłane:
+każda strona panelu administracji mówi o tym po dwóch minutach. Dokończ wtedy wyłączanie albo
+zapisz ustawienia rozszerzenia, żeby używać go dalej. Po ponownym
 włączeniu rozszerzenia w menedżerze (bez zmiany ustawienia) zadanie cron wraca do czekających
 postów tam, gdzie skończyło: te, których czas oczekiwania minął, obsługuje tryb awarii. Aby
 wysłać je od nowa, wyłącz i włącz ocenianie w ustawieniach.
@@ -494,9 +525,9 @@ po ponownym włączeniu oceniania czekające posty są wysyłane do bramy od now
 ## Usunięcie rozszerzenia
 
 Wyłączenie rozszerzenia w menedżerze rozszerzeń (**Wyłącz**) zostawia jego dane: patrz
-„Wyłączenie”. Przed wyłączeniem i usunięciem rozszerzenie próbuje wycofać zgodę (`wszystkie: true`)
-jeden raz; patrz „Zgłaszanie błędnych werdyktów”, co zostaje, gdy brama go nie potwierdzi. **Usuń dane** w menedżerze rozszerzeń cofa migracje rozszerzenia: usuwa jego
-tabele (`minos_pending` — z zapisanymi werdyktami i oryginałami zamaskowanych postów, `minos_reports` i `minos_withdrawals` — z kolejkami zgłoszeń i wycofań), jego
+„Wyłączenie”. Przed wyłączeniem i usunięciem danych rozszerzenie wycofuje zgodę (`wszystkie: true`)
+i mówi, gdy brama tego nie potwierdzi: patrz „Zgłaszanie błędnych werdyktów”. **Usuń dane** w menedżerze rozszerzeń cofa migracje rozszerzenia: usuwa jego
+tabele (`minos_pending` — z zapisanymi werdyktami i oryginałami zamaskowanych postów, `minos_reports` i `minos_withdrawals` — z kolejkami zgłoszeń i wycofań, `minos_relayed` — z zapisem, pod którymi kluczami wysłano teksty), jego
 ustawienia (także klucz i sekret webhooka) i stronę w panelu administracji. Posty, które
 czekały w kolejce, zostają w kolejce phpBB dla moderatorów; posty opublikowane z maskowaniem
 zostają zamaskowane, a ich oryginałów nie da się już odzyskać z rozszerzenia. Wpisy w

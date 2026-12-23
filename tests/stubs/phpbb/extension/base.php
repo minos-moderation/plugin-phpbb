@@ -7,6 +7,9 @@ namespace phpbb\extension;
  */
 class base
 {
+	/** @var int Migrations left to revert: that many steps of a deletion are not the last. */
+	public $migrations_left = 0;
+
 	/** @var mixed The service container. */
 	protected $container;
 
@@ -21,6 +24,17 @@ class base
 	}
 
 	/**
+	 * phpBB's (running the migrations): the stub finishes at once.
+	 *
+	 * @param mixed $old_state
+	 * @return bool
+	 */
+	public function enable_step($old_state)
+	{
+		return false;
+	}
+
+	/**
 	 * phpBB's: nothing to do, finished.
 	 *
 	 * @param mixed $old_state
@@ -32,13 +46,13 @@ class base
 	}
 
 	/**
-	 * phpBB's (reverting the migrations, one a step): the stub finishes at once.
+	 * phpBB's (reverting the migrations, one a step).
 	 *
 	 * @param mixed $old_state
 	 * @return bool
 	 */
 	public function purge_step($old_state)
 	{
-		return false;
+		return $this->migrations_left-- > 0;
 	}
 }

@@ -112,6 +112,13 @@ class settings
 	const SIGNATURE_REJECTED = 'minos_moderation_signature_rejected';
 	const CONSENT = 'minos_moderation_consent';
 	const TEXT_LOST = 'minos_moderation_text_lost';
+	const LEAVING = 'minos_moderation_leaving';
+
+	/**
+	 * Seconds after which a disabling that has not finished was interrupted: it takes at most two
+	 * requests of ten seconds.
+	 */
+	const LEAVING_S = 120;
 
 	/** `config_text` keys. */
 	const API_KEY = 'minos_moderation_api_key';
@@ -157,6 +164,45 @@ class settings
 	public function set_consent($on)
 	{
 		$this->config->set(self::CONSENT, $on ? 1 : 0);
+	}
+
+	/**
+	 * When the extension manager began to disable the extension: from then on no report leaves
+	 * the forum, also from a cron run that was already going. Enabling the extension ends it;
+	 * left behind by a disabling that was interrupted - phpBB then still counts the extension as
+	 * enabled - it holds the reports back until the settings are saved or the extension is
+	 * disabled again, and every ACP page says so ({@see \minos\moderation\event\acp_notice}).
+	 *
+	 * @return int Unix seconds, 0 for not.
+	 */
+	public function leaving()
+	{
+		return (int) $this->config[self::LEAVING];
+	}
+
+	/**
+	 * Whether a disabling began and never finished.
+	 *
+	 * @param int $now Unix seconds.
+	 * @return bool
+	 */
+	public function leaving_interrupted($now)
+	{
+		return $this->leaving() > 0 && $this->leaving() <= (int) $now - self::LEAVING_S;
+	}
+
+	/**
+	 * Records that the extension is being disabled, or (0) that it is not any more.
+	 *
+	 * @param int $now Unix seconds, or 0.
+	 * @return void
+	 */
+	public function set_leaving($now)
+	{
+		if ((int) $now !== $this->leaving())
+		{
+			$this->config->set(self::LEAVING, (int) $now, false);
+		}
 	}
 
 	/**

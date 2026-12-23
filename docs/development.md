@@ -10,11 +10,11 @@ The repository root is the extension root: phpBB loads it from `ext/minos/modera
 
 | Path | What |
 |---|---|
-| `ext.php` | Refuses to be enabled without phpBB 3.3, PHP 7.4, cURL or the bundled client; attempts the withdrawal of everything once before disabling and before deleting the data (R7). |
+| `ext.php` | Refuses to be enabled without phpBB 3.3, PHP 7.4, cURL or the bundled client; before disabling and before deleting the data, stops the reports, withdraws everything and tells when that is not confirmed (R7). |
 | `client_loader.php` | Loads `Minos\Client` from the bundled `vendor/` (see "Composer"). |
 | `config/services.yml`, `config/routing.yml` | The services; the `POST /minos/webhook` route. |
 | `event/webhook_access.php` | `POST` to `app.php/minos/webhook` only: past a disabled or overloaded board (`core.user_setup`). |
-| `event/acp_notice.php`, `adm/style/event/` | Every ACP page: what is missing while the extension is switched on without a usable configuration. |
+| `event/acp_notice.php`, `adm/style/event/` | Every ACP page: what is missing while the extension is switched on without a usable configuration; a disabling that was interrupted. |
 | `event/listener.php` | Posting: holds a new post (`force_approved_state`) and sends it once it has an id; re-assesses an edit of a waiting post. MCP: marks held posts. Notifications: keeps phpBB's "in the queue" notice of a held post on the board only. |
 | `service/submitter.php`, `service/curl_transport.php` | `POST /api/v1/b2b/oceny` and every class of answer. |
 | `controller/webhook.php`, `service/receiver.php` | The receiving checklist: raw body, signature, payload, record. |
@@ -22,14 +22,15 @@ The repository root is the extension root: phpBB loads it from `ext/minos/modera
 | `service/verdict_applier.php` | Verdict + settings → publish / publish masked / hold / soft-delete. |
 | `service/pending_store.php` | The `minos_pending` table and its state machine. |
 | `event/decisions.php` | A moderator's decision against a verdict the extension holds (`core.set_post_visibility_after`, `core.disapprove_posts_after`): R1. |
-| `service/reporter.php`, `service/report_store.php` | A decision becomes a report in the durable queue (`minos_reports`), once; the withdrawal queue (`minos_withdrawals`): R2, R3, R5, R6. |
+| `service/reporter.php`, `service/report_store.php` | A decision becomes a report in the durable queue (`minos_reports`), once; the withdrawal queue (`minos_withdrawals`); the record of the keys a text left under (`minos_relayed`): R2, R3, R5, R6. |
 | `service/report_sender.php` | `POST /api/v1/b2b/zgloszenia` and `.../zgloszenia/wycofanie` and every class of answer: R3, R4, R6. |
 | `service/settings.php` | The settings, read defensively (an unknown value never publishes). |
+| `service/settings_reader.php` | The settings as the database holds them now, past phpBB's copy of the configuration: read before each report and each run of withdrawals (R3, R6, R7). |
 | `platform/forum.php` | Every phpBB operation on posts: the one class to check when phpBB changes. |
 | `cron/sweeper.php` | Every 5 minutes: time-outs, retries, leftovers, pruning. |
 | `acp/`, `controller/acp.php`, `adm/style/` | The ACP page. |
 | `styles/all/template/event/` | The MCP note above a queued post. |
-| `migrations/` | The table; the settings and the ACP module; the gateway's pause (`gateway_pause`, `shared_pause`); the user groups (`user_groups`); the time a verdict arrived (`verdict_times`); the moderators told once (`queue_notice`); the refused signatures (`signature_trace`); an earlier revision's `wsparcie` signalled once (`support_signal`); what a report needs of a verdict, the report and withdrawal queues and the consent setting, off (`report_queue`). |
+| `migrations/` | The table; the settings and the ACP module; the gateway's pause (`gateway_pause`, `shared_pause`); the user groups (`user_groups`); the time a verdict arrived (`verdict_times`); the moderators told once (`queue_notice`); the refused signatures (`signature_trace`); an earlier revision's `wsparcie` signalled once (`support_signal`); what a report needs of a verdict, the report and withdrawal queues and the consent setting, off (`report_queue`); the record of the relayed texts, filled from an installation of 0.2.0, and the mark of a disabling (`relayed_texts`). |
 | `language/pl/`, `language/en/` | Polish texts, identical in both (see "Language"). |
 | `bin/build-zip.sh`, `bin/package.php` | The installable package: the script installs the client from the lock, the packer decides what ships. |
 | `bin/phpbb-text-fixtures.php`, `tests/fixtures/phpbb-3.3/` | What phpBB's real text formatter makes of a corpus (see "Text fixtures"); never shipped. |
@@ -395,8 +396,8 @@ verdict, and withdrawing consent"); this is how phpBB carries them out.
   install and on an upgrade (the migration adds it as `0`), and only the ACP form sets it. The
   text is stored in the queued report only when the consent is on and the post's text now is the
   text sent for the verdict (`md5` equals `sent_md5`, A1); the sender reads the consent AGAIN when
-  it sends (R3): a report queued under a consent withdrawn since goes without text, and the
-  stored text is dropped. A report that was counted loses its text at once.
+  it sends (R3), from the database: a report queued under a consent withdrawn since goes without
+  text, and the stored text is dropped. A report that was counted loses its text at once.
 - **Sending** is `cron/sweeper.php` through `service/report_sender.php`, in the order: forget
   (A8), withdrawals (whatever the switch, F3's exception), then reports (only switched on and
   able to submit). The request bodies are exactly the contract's tables. The gateway's answers
@@ -404,44 +405,107 @@ verdict, and withdrawing consent"); this is how phpBB carries them out.
   answer: the contract gives reports and withdrawals pools of their own (`limit_zgloszen_klucza`,
   `limit_wycofan_klucza`, which assessments never spend), so each report and withdrawal keeps its own
   `retry_at` (`ponow_za_s`, else 60 s doubling to 1 h) and a run stops after the first answer that
-  asks to wait. A report left `sending` by a request that never came back is sent again after
+  asks to wait. Another request may change everything while a run waits for the gateway, and
+  phpBB loads its configuration once per process (the plain settings from a cache file), so
+  `send_report` first CLAIMS the row (`report_store::claim_report`: one conditional `UPDATE`,
+  affected rows = 1; `text_sent` says whether it holds a text) and only then reads the row, the
+  switch, the leaving mark, the key, the gateway and the consent (`settings_reader::read`). A
+  consent withdrawn before the claim is seen; one withdrawn after it finds the text in flight and
+  is sent after it. Switched off, being disabled, or another key or gateway than when the run's
+  reports began: the row is given back and the run stops. Every later write names the claim's
+  moment, so an answer never lands on a row that is gone or was taken by another run; the moment
+  is the clock's, not the run's beginning. A report left `sending` by a request that never came back is sent again after
   `report_store::STALE_S`: counted twice is the safer error. The `Retry-After` header is not read
   (the body carries the same number).
+- **A text counts as relayed from the moment before its request** (`mark_relayed`: a row of
+  `minos_relayed` with the key's fingerprint). Only the gateway's own `4xx` (a code in its JSON:
+  the contract checks a report before it relays the text) and an outcome that says so
+  (`odrzucone`, `wylaczone`, `bez_tresci`) take that back; no answer, a `5xx`, a redirect, a
+  proxy's page do not. The record holds one row per key (`merge_relayed`), outlives the report,
+  and ends with a confirmed withdrawal of everything for the key, by row id (`covered_now`), so
+  a text that left in the same second as the withdrawal is not forgotten.
 - **Withdrawals** (`report_store::queue_withdrawal`) are rows, not flags: `all` when the ACP
-  switches the consent off, `id` for one item (`reporter::withdraw_one`; no ACP control calls it:
-  R6's "when a person asks" has no page here yet). Queuing deletes the text any waiting report
-  holds. The sender waits while a report that carries a text is in flight (`text_in_flight`) and,
-  when such a report is answered after a withdrawal that covers it was queued, queues the
-  withdrawal of its id again. A `4xx` other than `429` is logged, shown in the ACP and kept
-  queued, tried hourly.
-- **A key withdraws only its own reports.** A report sent with a text stores the SHA-256
+  switches the consent off (for the current key and every other key on record), `id` for one item
+  (`reporter::withdraw_one`; no ACP control calls it: R6's "when a person asks" has no page here
+  yet). Queuing deletes the text any waiting report holds. Those of everything are sent first, and
+  a confirmed one ends the key's earlier ones too. Each is claimed as a report is. The sender
+  waits while a report that carries a text is in flight (`text_in_flight`); the run that sent a
+  text sends the withdrawals once more at its end (`report_sender::text_left`), because the
+  extension may be disabled by then; and when one was confirmed all the same while the text was on
+  its way, the withdrawal of its id is queued again. A `200` confirms only with the contract's
+  `wycofano: true`. A `4xx` other than `429` is logged, shown in the ACP and kept queued, tried
+  hourly.
+- **A consent that goes off without the ACP form** (`config:set`, a restored backup) is taken
+  back by the next run, whatever the switch (`report_sender::prepare_withdrawals`): the waiting
+  texts are deleted and every key on record without an open withdrawal of everything gets one.
+- **A key withdraws only its own reports.** The record of a relayed text holds the SHA-256
   fingerprint of the key it went under (`key_fp`, `settings::key_fingerprint()`; never the key),
   and so does every withdrawal queued. `report_sender::send_withdrawals` sends a withdrawal only
   under the key it was queued for (another key leaves it open and the ACP says so; such a row is not even selected by
   `due_withdrawals`, so it never fills the batch); the ACP
   refuses to replace a key while `report_store::texts_relayed_under()` holds - a text left under
-  it (`text_at`, set only when the text itself went) after its last confirmed `wszystkie` - unless
+  it (`minos_relayed`) after its last confirmed `wszystkie` - unless
   its open `wszystkie` was refused with `401` and the gateway's own JSON code `brak_klucza`
   (`http_status` + `error_code`, `refused_at`: the FIRST `brak_klucza`, set once and never reset by a `503`, no answer, a `403` or a non-gateway `401` in between - `ReviewFixesTest::testTheFirstRefusalSurvivesAnyAnswerBetweenTwoRefusals`): a key the gateway does not know never confirms.
   Nothing else releases it - not a `403` (`nie_ta_powierzchnia`), not a `401` that is not the
   gateway's (HTML, a proxy, another code): fail closed - and a text that left under the key
-  after `refused_at` locks it again; after a key revoked and then restored the lock lasts until the report of that text is pruned (30 days), or until a withdrawal of everything queued AFTER that text is confirmed (consent off again, then confirmed; confirming the older open one does not release it). The reference is the EARLIEST `refused_at` of the open `wszystkie` rows of the key, whatever they answer now (`ReviewFixesTest::testASecondWithdrawalOfTheSameKeyRefusedLaterDoesNotReleaseTheLock`). The row stays visible (`MINOS_WITHDRAWAL_KEY_REVOKED` names
+  after `refused_at` locks it again; after a key revoked and then restored the lock lasts until a withdrawal of everything is confirmed. The reference is the EARLIEST `refused_at` of the open `wszystkie` rows of the key, whatever they answer now (`ReviewFixesTest::testASecondWithdrawalOfTheSameKeyRefusedLaterDoesNotReleaseTheLock`). The row stays visible (`MINOS_WITHDRAWAL_KEY_REVOKED` names
   the gateway's operator; `MINOS_WITHDRAWAL_OTHER_KEY` asks for the previous key). So the sequence is: consent
   off, the gateway confirms, then the new key. The consent is switched off only after its
-  withdrawal is queued (`queue_withdrawal` is one transaction with the deletion of the waiting
-  texts).
+  withdrawal is queued (`withdraw_everything` is one transaction with the deletion of the waiting
+  texts). An open withdrawal of a key that another one has replaced, with no text on record under
+  it, covers nothing and is dropped with a count in the error log (`drop_void`,
+  `LOG_MINOS_WITHDRAWALS_VOID`); with the key cleared and none set it waits 30 days, the same key
+  may come back.
 - **A topic soft-deleted whole** (`core.set_post_visibility_after` with no post ids and
   `ITEM_DELETED`) is reported only when exactly one post changed (`forum::posts_changed_by`):
   phpBB hides the only post of a topic this way, and that is the decision about that post. A
   topic of several posts would be one counted report per post for one decision (R1, R5): none.
   A topic made visible whole, and a single post hidden, are reported.
-- **Uninstall** (R7): `ext::disable_step()` and `ext::purge_step()` queue `wszystkie: true` and
-  send it once (a 10 s limit) on the first step (`purge_step` even while a report with a text is in
-  flight: no later run exists; `disable_step` waits for it, the cron sends the rest), with phpBB's own services (`config`,
-  `config_text`, `dbal.conn`: the extension's are not in the container while it is disabled).
-  Whatever fails - no key, no table, no network - is swallowed: the uninstall never waits for
-  the network; a withdrawal left behind dies with the table when the data is deleted, which the
-  README tells.
+- **Leaving** (R7): `ext::disable_step()` and `ext::purge_step()`, with phpBB's own services
+  (`config`, `config_text`, `dbal.conn`, `dbal.tools`, `log`, `template`, `language`: the
+  extension's are not in the container while it is disabled).
+  - *The reports stop first.* phpBB counts the extension as enabled until `disable_step` returns
+    and has no switch for the cron task of an enabled extension, so the job cannot be taken off:
+    `settings::LEAVING` (dynamic, so never from the config cache) is written before the withdrawal
+    is queued, and `send_report` reads it after each claim. `enable_step` clears it.
+  - *Then everything is withdrawn* (`report_sender::withdraw_now`): one request of 10 s, for the
+    newest `wszystkie` of the current key, due or not, before any single one. While a text is in
+    flight a confirmation does not cover it: the withdrawal stays open and due, it is asked for
+    once more when the text was answered meanwhile, and otherwise by the run that sent the text.
+    `disable_step` asks only when the consent is on or something is on record or open;
+    `purge_step` whenever a key is set, also without the tables
+    (`withdraw_unrecorded`). Its state between steps is `WITHDRAWN` or `LEFT`; any other state,
+    also the `true` of an interrupted enabling, is the first step.
+  - *What is not confirmed is told*, and blocks nothing: phpBB's error log, under phpBB's own
+    `LOG_GENERAL_ERROR` (the extension's language files are not loaded any more); the extension
+    manager's last message, by the template variable `L_EXTENSION_DISABLE_SUCCESS` or
+    `L_EXTENSION_DELETE_DATA_SUCCESS`, which phpBB's `lang()` template function prefers to the
+    language string; and stderr in `phpbbcli.php`. phpBB runs every step of a deletion in one
+    request, yet past half of `max_execution_time` (at once where it is 0) also tells the browser
+    to come back for the next one: the last step takes that back (`S_NEXT_STEP`, `META`), or the
+    message would be gone before anyone read it.
+  - *"Delete data" while a cron run waits for a text's answer:* the run finds the tables gone
+    (`report_store::exists`; an SQL error would end phpBB's request) and asks for `wszystkie`
+    itself.
+  - *An interrupted disabling* (the request died between the mark and phpBB's own state) leaves the
+    extension enabled with its reports held back: `acp_notice` says so on every ACP page once the
+    mark is 120 s old; disabling again or saving the settings ends it.
+  - *Files replaced without disabling first*, so with the tables of 0.2.0: `ext` looks at which
+    tables exist and works without the record, asking always.
+- **Updating from 0.2.0** (`migrations/relayed_texts.php`): the record is filled from the reports
+  that carried a text, except those whose one request the gateway itself refused or whose text was
+  not taken (0.2.0 counted them and locked the key), and from the open withdrawals, whose reports
+  may be forgotten; a key a confirmed withdrawal covers gets none. 0.2.0 dated a text by the
+  beginning of its cron run, so a withdrawal covers it only when queued an hour (`RUN_S`, phpBB's
+  cron lock) after that, unless the text was counted at its first request. Running the migration
+  again changes nothing. A known limit: a text that 0.2.0 relayed more than 30 days before the
+  update has no report left to be seen by. In the documented order (disable, replace the files,
+  enable) it needs none: disabling 0.2.0 withdraws it, or leaves an open withdrawal, which is
+  recorded. With the files replaced first, disabling withdraws it too. Without either it stays
+  unrecorded: the key field is not locked, an open withdrawal of its key ends when the key is
+  replaced, and a consent switched off in the database alone is not withdrawn; switching it off
+  on the settings page, disabling and "Delete data" still withdraw it under its key.
 
 ## The shared rules
 
@@ -492,11 +556,11 @@ lock is at that tag. The rows marked "0.3.0" (`F11`, `R1`-`R7`) are the rules th
 | `A8` | the plugin's own data (the original, the verdicts) is kept 30 days; the platform's records follow the forum's rules | `sweeper::RETENTION_S`, `pending_store::prune`, also while switched off; the moderator log and phpBB's reports stay under the forum's rules (README, "Zadanie cron"); `SweeperTest::testFinishedRowsAreForgottenAfterThirtyDaysAndWaitingOnesAreNot`, `testSwitchedOffFinishedRowsAreStillForgottenAfterThirtyDays` |
 | `R1` | 0.3.0: a moderator's decision against a verdict is reported; nothing else is | `event\decisions` (`core.set_post_visibility_after`, `core.disapprove_posts_after`; user, permission, author), `reporter::decided` (the verdict rows that count; `truncated`); `ReportDecisionTest::testAModeratorRestoringABlockedPostReportsItOnce`, `testHidingAPublishedPostTheGatewayLetThroughIsAReportToBlocked`, `testNothingIsReportedForAPostWithoutAVerdict`, `testThePluginsOwnDecisionsAreNeverReported`, `testTheGuestsOwnChangeIsNeverAModeratorsEvenInTheGuestsRequest`, `testAPersonWhoIsNotAModeratorIsNotReported`, `testAnAuthorDeletingTheirOwnPostIsNotAModerationDecision`, `testADecisionThatAgreesWithTheGatewayIsNoReport`, `testSwitchedOffNoDecisionIsTakenUp`. a whole topic of several posts soft-deleted is no report, a single-post topic is (`ReviewFixesTest::testAWholeTopicSoftDeletedIsNoReportPerPost`, `testASinglePostTopicHiddenByAModeratorIsAReport`). odstępstwo (what phpBB cannot tell): a moderator's soft delete for a reason unrelated to the verdict is read as "hide"; a held `ocenzurowane` post a moderator approves is no report (R1 lists only the block and the hide) |
 | `R2` | 0.3.0: the report carries the id as sent, `wersja`, the two labels, the profile | `pending_store::record_verdict` (`wersja`), `mark_sending` (`sent_profile`), `reporter::decided` (first sorted category), `report_sender::send_report`; `ReportDecisionTest::testTheProfileIsTheOneThePostWasAssessedOn`, `testTheItemIdIsTheRevisionTheVerdictWasGivenFor`, `ReportSenderTest::testTheRequestIsExactlyTheContractsTableWithoutTheConsent`, `testAVerdictWithoutAWersjaOrACategoryGoesWithNulls` |
-| `R3` | 0.3.0: the text only behind a consent that is off by default, read when the report is sent | `settings::consent`, migration `report_queue` (`0`), `controller\acp`, `reporter::assessed_text` (A1 digest), `report_sender::send_report`; `ReportDecisionTest::testTheConsentIsOffOnAFreshInstallAndAnUpgrade`, `testTheTextIsKeptOnlyWithTheConsentAndOnlyAsAssessed`, `testATextChangedSinceTheAssessmentIsNeverKept`, `ReportSenderTest::testWithTheConsentTheTextThatWasAssessedGoesWithZgoda`, `testTheConsentIsReadWhenTheReportIsSentNotWhenItWasQueued`, `testATextThatIsNotTheOneAssessedNeverGoes`, `AcpControllerTest::testTheConsentIsOffByDefaultAndTheFormExplainsWhatLeavesTheForum` |
+| `R3` | 0.3.0: the text only behind a consent that is off by default, read when the report is sent | `settings::consent`, migration `report_queue` (`0`), `controller\acp`, `reporter::assessed_text` (A1 digest), `report_sender::send_report` (the row, the consent, the switch and the key read from the database after the claim, `settings_reader`); `ReportDecisionTest::testTheConsentIsOffOnAFreshInstallAndAnUpgrade`, `testTheTextIsKeptOnlyWithTheConsentAndOnlyAsAssessed`, `testATextChangedSinceTheAssessmentIsNeverKept`, `ReportSenderTest::testWithTheConsentTheTextThatWasAssessedGoesWithZgoda`, `testTheConsentIsReadWhenTheReportIsSentNotWhenItWasQueued`, `testATextThatIsNotTheOneAssessedNeverGoes`, `OverlapTest::testAConsentWithdrawnDuringARunStopsTheTextsThatWait`, `testATextWithdrawnDuringARunIsNotSentThoughTheConsentIsOnAgain`, `testAConsentOffInTheDatabaseOnlyIsSeenDuringARun`, `AcpControllerTest::testTheConsentIsOffByDefaultAndTheFormExplainsWhatLeavesTheForum` |
 | `R4` | 0.3.0: `200` is final; `wylaczone` no error; `odrzucone` told; `502`/`429`/`503`/other `5xx`/time-out resent; other `4xx` never | `report_sender::send_report`, `settings::record_text_lost`; `ReportSenderTest::test200IsFinalAndNoOutcomeButOdrzuconeIsAnError`, `testARefusedTextIsToldToTheAdministratorAndNeverSentAgain`, `testAnAnswerThatDidNotCountTheReportKeepsItForTheSameRequestAfterPonowZaS`, `testWithoutPonowZaSThePauseStartsAtAMinuteDoublesAndStopsAtAnHour`, `testNoAnswerAtAllKeepsTheReportToo`, `testARunStopsAtTheFirstAnswerThatAsksToWait`, `testAnyOther4xxIsAConfigurationErrorLoggedByItsCodeAndNeverResent`, `testSwitchedOffAWaitingReportIsKeptNotSent`, `testAFailingReportNeverStopsTheOthers` |
-| `R5` | 0.3.0: one report per moderator decision; a retry is not a second | `pending_store::set_decided` in the queuing transaction (`reporter::decided`); `ReportDecisionTest::testOneReportPerDecisionAndAReversalIsANewDecision`, `testARetryOfAReportIsNotASecondOne`, `testAnEditStartsAFreshDecisionForTheNewRevision` |
-| `R6` | 0.3.0: a withdrawal is kept and sent again until a `200`, also with the plugin off, over a restart, a failing row and a report in flight | `report_store` (`minos_withdrawals`), `reporter::withdraw_all`, `controller\acp` (consent off), `sweeper::sweep` (before the switch), `report_sender::send_withdrawals`; `WithdrawalTest` (every test). A withdrawal goes only under its own key (`ReviewFixesTest`: the key, the fingerprint, the refused key change, the consent switched off after its withdrawal). No ACP control withdraws one id (`withdraw_one` is the service only): odstępstwo for "when a person asks", nothing in phpBB asks. odstępstwo (what R6 cannot keep): `report_store::drop_undeliverable` forgets, after counting them in the error log (`LOG_MINOS_WITHDRAWALS_DROPPED`: count and scope only), the one kind of open withdrawal that can never be delivered - one of either scope that the gateway refused as an unknown key (`401` `brak_klucza`) once 30 days old. Known limit (no machinery for it): the first such withdrawal is forgotten 30 days after it was queued, possibly before the report of a later text is pruned, and then the later withdrawal alone releases the key lock. Every other open withdrawal stays queued, a withdrawal for another key included: the reports that would say whether that key relayed a text are forgotten after 30 days, and a text may leave between the consent being read and the report being marked, so nothing authorises deleting it (`ReviewFixesTest::testAWithdrawalForAnotherKeyThatMayStillBeGoodIsNeverForgotten`, `testATextRelayedMoreThanThirtyDaysBeforeIsStillWithdrawnAfterAKeyChange`, `testAWithdrawalQueuedWhileATextWasLeavingIsNeverForgottenEither`, `testARevokedKeysWithdrawalIsForgottenAfterThirtyDaysNotBefore`, `testAWithdrawalOfOneItemRefusedAsAnUnknownKeyIsForgottenAfterThirtyDays`) |
-| `R7` | 0.3.0: everything is withdrawn before the key is revoked or the data deleted | `ext::disable_step`, `ext::purge_step` (once, never blocking), README; `WithdrawalTest::testUninstallingWithdrawsEverythingOnceAndNeverBlocksOnTheNetwork`, `testDisablingTheExtensionAttemptsTheWithdrawalToo`, `testWithoutAKeyOrATableTheUninstallJustGoesOn`. A withdrawal that could not be sent dies with the table: the README says what that leaves at the review |
+| `R5` | 0.3.0: one report per moderator decision; a retry is not a second | `pending_store::set_decided` in the queuing transaction (`reporter::decided`); `ReportDecisionTest::testOneReportPerDecisionAndAReversalIsANewDecision`, `testARetryOfAReportIsNotASecondOne`, `testAnEditStartsAFreshDecisionForTheNewRevision`; one run takes a report (`report_store::claim_report`): `OverlapTest::testOverlappingRunsSendEachReportOnce`, `testOfTwoRunsThatReadTheSameRowOneTakesIt`, `testAClaimIsDatedByTheClockNotByTheRunsBeginning`, `testAReportDeletedMeanwhileIsNotSentAndDoesNotComeBack`, `testAnAnswerThatComesAfterAnotherRunTookTheReportChangesNothing` |
+| `R6` | 0.3.0: a withdrawal is kept and sent again until a `200`, also with the plugin off, over a restart, a failing row and a report in flight | `report_store` (`minos_withdrawals`, `minos_relayed`), `reporter::withdraw_all`, `controller\acp` (consent off), `sweeper::sweep` (before the switch, and once more after a text), `report_sender::send_withdrawals`, `prepare_withdrawals` (a consent off without the form); `WithdrawalTest` (every test but R7's), `OverlapTest::testATextWithoutTheGatewaysOwnRefusalCountsAsRelayedAndIsWithdrawn`, `RelayedRecordTest::testAConsentOffWithoutTheSettingsPageIsWithdrawnByTheNextRun`, `testOnlyTheGatewaysOwnConfirmationEndsAWithdrawal`. A withdrawal goes only under its own key (`ReviewFixesTest`: the key, the fingerprint, the refused key change, the consent switched off after its withdrawal; `testAWithdrawalForAnotherKeyThatMayStillBeGoodIsNeverForgotten`, `testATextRelayedMoreThanThirtyDaysBeforeIsStillWithdrawnAfterAKeyChange`). One that covers nothing ends with its key (`RelayedRecordTest::testAWithdrawalThatCoversNothingEndsWithItsKey`, `testAWithdrawalThatCoversNothingWaitsThirtyDaysForAClearedKey`, not `testAWithdrawalThatCoversATextOutlivesItsKey`). odstępstwo: no ACP control withdraws one id (`withdraw_one` is the service only), nothing in phpBB asks. odstępstwo: a withdrawal refused as an unknown key (`401` `brak_klucza`) is forgotten, counted in the error log (`LOG_MINOS_WITHDRAWALS_DROPPED`: count and scope only), 30 days after the FIRST such refusal, because no key can send it (`report_store::drop_undeliverable`; `RelayedRecordTest::testTheThirtyDaysOfAnUnknownKeyCountFromItsFirstRefusal`, `ReviewFixesTest::testARevokedKeysWithdrawalIsForgottenAfterThirtyDaysNotBefore`, `testAWithdrawalOfOneItemRefusedAsAnUnknownKeyIsForgottenAfterThirtyDays`). Every other one stays |
+| `R7` | 0.3.0: everything is withdrawn before the key is revoked or the data deleted; a gateway that keeps refusing blocks nothing | `ext::disable_step`, `ext::purge_step` (the reports stop, then one request of 10 s, at most two; told when not confirmed), `controller\acp` (`report_store::texts_relayed_under`), README (the bound, and what is left); `LeavingTest` (every test), `WithdrawalTest::testUninstallingWithdrawsEverythingOnceAndNeverBlocksOnTheNetwork`, `testDisablingTheExtensionAttemptsTheWithdrawalToo`, `testDisablingWithNothingToTakeBackAsksNothing`, `testWithoutAKeyTheUninstallJustGoesOnAndWithoutATableItStillAsks`, `ReviewFixesTest::testDisablingAsksAtOnceAlsoWhileATextIsInFlight`, `RelayedRecordTest::testAReportTheGatewayRefusedDoesNotLockTheKey`, `testARefusalAfterATryWithoutAnAnswerForgetsNothing`; on the live board `test_disabling_withdraws_the_consent_and_tells_when_it_is_not_confirmed`, `test_an_interrupted_disabling_is_told_on_every_acp_page_until_the_settings_are_saved` (`AcpNoticeTest::testAnInterruptedDisablingIsToldOnEveryAcpPage`, `AcpControllerTest::testSavingEndsAnInterruptedDisablingButNotOneThatIsGoingOn`). odstępstwo: phpBB has no switch for the cron task of an extension it still counts as enabled, so the job is not taken off before the withdrawal: a mark in the configuration (`settings::LEAVING`) holds the reports back instead (`LeavingTest::testARunDuringTheDisablingsRequestSendsNoReport`). odstępstwo: a disabled extension runs nothing in phpBB, so a withdrawal the gateway did not confirm is not sent again until the extension is enabled again: the administrator is told |
 | `P1` | the archive carries no lock file, tests or mock, and pins the client | `bin/package.php`, `.github/scripts/check-release-archive.sh`; the lock at the tag `v0.3.0`; `PackageTest::testNoLockNoDependencyManifestNoTestsNoMock`, `testThePackageVerifiesTheGatewaysSignatureWithoutComposer` |
 | `D1` | this file is the one source; `CLAUDE.md` points at it, `docs/development.md` maps it | `CLAUDE.md` (one line), this table; `tests/Repo/ClaudeRulesTest.php` |
 | `D2` | shared compliance scenarios in `scenarios/` | odstępstwo: client-php has no scenarios yet (v0.3.0 ships none; minos-moderation/minos#44, step 5) |
@@ -529,7 +593,7 @@ in phpBB 3.3 with the same parameters; a new one belongs in the API list below.
 | `tests/Posting` | Which posts are held (every post covered; one without text to assess - each F7 fixture of the real formatter, and a text of marks without a base letter (U+034F, U+FE0F, U+0301 with U+20DD), in both modes - the failure mode at once and no request; an address a reader sees sent with its link; an image's or a video's address neither counted in `links` nor in `link_domains`, a linked image counted as its link, a text that is not XML counting every link; an image's title beside text only; only members of the chosen groups - a pending request to join, a guest, a damaged or stale value); edits; the MCP queue mark. |
 | `tests/Cron` | Time-outs in both modes, retries, leftovers, pruning (also switched off, which does nothing else), the interval; a run that stops after the first answer asking to wait (`503`, `429`, no answer) and sends the rest after the pause. |
 | `tests/Acp` | `VerdictStatsTest`: posted, delivered through the webhook, read on the page - P50/P95 by nearest rank and the counts of the last 7 days, the wait from the 202 to the delivery, an edit forgetting it, no gateway request. Saving, validation (a group the board has not), the group list, the key and secret never shown, the webhook URL without a session id, the gateway's pause with its hour (never the key or a body), what is missing (on the page and, `AcpNoticeTest`, on every ACP page), switching on again re-sending what waited. |
-| `tests/Report` | `ReportDecisionTest`: R1 (a moderator's restore, hide and disapproval; never a post without a verdict, the extension's own decisions - also in the guest's request -, a non-moderator, an author, the gateway's own label, a switched-off plugin), R2 (the row's fields), R5 (an event repeated, a reversal, a retry), R3's default and the stored text. `ReportSenderTest`: the request's exact shape, the consent read when sent, every answer of R4, the backoff, the run that stops, the 30 days, a failing row. `ReviewFixesTest`: the review's findings (a withdrawal under another key, the key change refused, a topic soft-deleted whole, the consent off only after its withdrawal, a failing prune, an uninstall with a text in flight, no raw markup in the consent text). `WithdrawalTest`: the consent form, R6 (retries on every answer, a `4xx` that stays, switched off, a restart, a failing row, a report in flight) and R7 (`ext::purge_step`). Only fakes: the recording transport and the board; the same routes over HTTP, on the mock, are in `tests/EndToEnd`. |
+| `tests/Report` | `ReportDecisionTest`: R1 (a moderator's restore, hide and disapproval; never a post without a verdict, the extension's own decisions - also in the guest's request -, a non-moderator, an author, the gateway's own label, a switched-off plugin), R2 (the row's fields), R5 (an event repeated, a reversal, a retry), R3's default and the stored text. `ReportSenderTest`: the request's exact shape, the consent read when sent, every answer of R4, the backoff, the run that stops, the 30 days, a failing row. `ReviewFixesTest`: the review's findings (a withdrawal under another key, the key change refused, a topic soft-deleted whole, the consent off only after its withdrawal, a failing prune, an uninstall with a text in flight, no raw markup in the consent text). `WithdrawalTest`: the consent form, R6 (retries on every answer, a `4xx` that stays, switched off, a restart, a failing row, a report in flight) and R7 (`ext::purge_step`). `OverlapTest`: what another request changes while a run waits for the gateway (the consent, the switch, the key, the row; two runs), by `Board::another_process()`, a second copy of the configuration on the same database. `LeavingTest`: disabling and deleting the data (the order, a text on its way, each answer that confirms nothing, the tables of 0.2.0, an interrupted disabling), through `tests/Fake/Extension.php`. `RelayedRecordTest`: what locks the key, a consent off in the database only, the thirty days, withdrawals that cover nothing, the migration from 0.2.0. Only fakes: the recording transport and the board; the same routes over HTTP, on the mock, are in `tests/EndToEnd`. |
 | `tests/Extension` | phpBB's metadata rules, the migration defaults, the 20-minute floor, the service wiring against the constructors, the route, the bundled client's location. `PackageTest`: packs from the repository's vendor/ and checks every entry, the shipped composer.json, and the unpacked package verifying the signature vector without Composer. |
 | `tests/EndToEnd` | The mock gateway of `client-php` (as Composer installs it) and its worker as real processes; the forum stand-in (`forum_router.php`) serves the real webhook controller over the same SQLite board; `foreign_router.php` answers at the gateway's address as something else would (a 200 naming every item, a 408), which is retried until the mock's 202. A7 after a person's decision over HTTP: a post approved, or edited, before its `[minos:blokuj] [minos:kategoria=samookaleczenie] [minos:dwa-razy]` verdict - delivered twice, one report each, the approval and the new text's own verdict standing; none without `wsparcie`. `ReportRoutesTest` (the mock of v0.3.0, the report and withdrawal routes over the real cURL transport, through `mock_error_router.php`, which adds the mock-only `X-Minos-Mock-Error` header): a report with and without consent (`przekazanie` `przekazane`, `bez_tresci`, `wylaczone`, `odrzucone`), a withdrawal of one item and of everything taking the relayed text out of the mock's `relayed.json`, the three key-store `503`s on a report and on a withdrawal (queued, resent after the `Retry-After` the mock names, the key untouched), and a key the mock does not know (`401 brak_klucza`) releasing the key-change lock. What it cannot test: the real gateway, the review's own retention, and a revoked key that the real gateway answers differently from the mock |
 | `tests/functional` | Not in `vendor/bin/phpunit`: the extension's package on a live phpBB 3.3 board with phpBB's own harness and the mock gateway (see "The live board"). |
@@ -570,6 +634,10 @@ another secret and one 301 s old refused with the same empty `401`, nothing appl
 for the ACP (the clock named) and forgotten after the gateway's own delivery; the webhook while the
 board is disabled, the assessment switched off and the extension disabled; on a disabled
 board, the webhook's path after another script (`viewtopic.php`, `posting.php`) kept closed;
+disabling with the consent on and a gateway that does not answer (told in the extension
+manager's message and the error log, finished by the cron task once enabled again; nothing said
+when confirmed); an interrupted disabling told on every ACP page until the settings are saved; an
+update from the tables of 0.2.0; "Delete data" with a gateway that does not answer, told too;
 "Delete data"
 removing the table, every `config` and `config_text` value, the ACP modules and the
 migrations. The queue e-mail to moderators (audit R20, K-60) is checked in phpBB's own e-mail

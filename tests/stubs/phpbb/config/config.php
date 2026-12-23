@@ -50,4 +50,14 @@ class config implements \ArrayAccess
 	{
 		$this->values[$key] = $value;
 	}
+
+	/**
+	 * @param string $key
+	 * @param bool   $use_cache
+	 * @return void
+	 */
+	public function delete($key, $use_cache = true)
+	{
+		unset($this->values[$key]);
+	}
 }

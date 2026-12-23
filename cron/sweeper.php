@@ -134,6 +134,7 @@ class sweeper extends \phpbb\cron\task\base
 	 */
 	public function sweep($now)
 	{
+		$this->sender->start($now);
 		$done = array('applied' => 0, 'timed_out' => 0, 'resubmitted' => 0, 'pruned' => 0, 'reported' => 0, 'withdrawn' => 0);
 		// First and whatever the switch (A8): one DELETE of finished rows only, so nothing a
 		// switched-off extension keeps waiting (queued, pending, received) is touched.
@@ -168,12 +169,19 @@ class sweeper extends \phpbb\cron\task\base
 		}
 		try
 		{
-			$done['withdrawn'] = $this->sender->send_withdrawals($now);
+			// A consent that is off without the settings page is taken back too; a withdrawal of
+			// a replaced key that covers nothing ends.
+			$void = $this->sender->prepare_withdrawals(self::RETENTION_S);
+			if ($void > 0)
+			{
+				$this->forum->log_withdrawals_void($void);
+			}
 		}
 		catch (\Throwable $e)
 		{
 			$this->forum->log_failure('withdraw', 0);
 		}
+		$done['withdrawn'] = $this->send_withdrawals();
 		if (!$this->settings->enabled())
 		{
 			return $done;
@@ -211,14 +219,38 @@ class sweeper extends \phpbb\cron\task\base
 			$done['resubmitted'] = count($due);
 			try
 			{
-				$done['reported'] = $this->sender->send_reports($now);
+				$done['reported'] = $this->sender->send_reports();
 			}
 			catch (\Throwable $e)
 			{
 				$this->forum->log_failure('report', 0);
 			}
+			if ($this->sender->text_left())
+			{
+				// A withdrawal queued while a text was on its way waited for it, and maybe no
+				// later run comes: the extension may have been disabled meanwhile (R7).
+				$done['withdrawn'] += $this->send_withdrawals();
+			}
 		}
 
 		return $done;
+	}
+
+	/**
+	 * Sends the due withdrawals of consent; a failure is logged and stops nothing (F6).
+	 *
+	 * @return int How many were confirmed.
+	 */
+	protected function send_withdrawals()
+	{
+		try
+		{
+			return $this->sender->send_withdrawals();
+		}
+		catch (\Throwable $e)
+		{
+			$this->forum->log_failure('withdraw', 0);
+			return 0;
+		}
 	}
 }

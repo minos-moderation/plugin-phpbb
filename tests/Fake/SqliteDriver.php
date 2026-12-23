@@ -23,6 +23,9 @@ class SqliteDriver implements \phpbb\db\driver\driver_interface
 	/** @var int */
 	protected $depth = 0;
 
+	/** @var bool Whether an SQL error is returned (`false`) instead of ending the request. */
+	protected $return_on_error = false;
+
 	/**
 	 * @param string $path A database file, or ':memory:'.
 	 */
@@ -35,7 +38,18 @@ class SqliteDriver implements \phpbb\db\driver\driver_interface
 
 	public function sql_query($query = '', $cache_ttl = 0)
 	{
-		$statement = $this->pdo->query($query);
+		try
+		{
+			$statement = $this->pdo->query($query);
+		}
+		catch (\PDOException $e)
+		{
+			if ($this->return_on_error)
+			{
+				return false;
+			}
+			throw $e;
+		}
 		$this->affected = $statement->rowCount();
 		return $statement;
 	}
@@ -70,6 +84,11 @@ class SqliteDriver implements \phpbb\db\driver\driver_interface
 			$query_id->closeCursor();
 		}
 		return true;
+	}
+
+	public function sql_return_on_error($fail = false)
+	{
+		$this->return_on_error = (bool) $fail;
 	}
 
 	public function sql_affectedrows()

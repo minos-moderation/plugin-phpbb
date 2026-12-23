@@ -12,7 +12,9 @@ namespace minos\moderation\service;
 
 /**
  * The two durable queues of the plugins' shared rules R1-R7: wrong-verdict reports
- * (`minos_reports`) and withdrawals of consent (`minos_withdrawals`).
+ * (`minos_reports`) and withdrawals of consent (`minos_withdrawals`); and the record that a
+ * text left the forum under a key (`minos_relayed`), kept until a withdrawal of everything is
+ * confirmed for that key, whatever becomes of the report.
  *
  * A report is queued once per moderator's decision, in the transaction that records the
  * decision (R5), and is sent by the cron task: `queued` -> `sending` (the request is in
@@ -23,6 +25,10 @@ namespace minos\moderation\service;
  *
  * A withdrawal is `queued` until the gateway's `200` (`done`); nothing but that ends it (R6).
  * Neither queue is ever emptied by a switch, a restart or a failing row.
+ *
+ * Another process may change every row while this one waits for the gateway, so nothing is
+ * written back from a copy: a run takes a row with one conditional `UPDATE` (a claim) and
+ * records the answer with another, on the row as it is then, if it is still there.
  */
 class report_store
 {
@@ -53,16 +59,47 @@ class report_store
 	/** @var string */
 	protected $withdrawals;
 
+	/** @var string */
+	protected $relayed;
+
 	/**
 	 * @param \phpbb\db\driver\driver_interface $db          The database.
 	 * @param string                            $reports     The reports table's full name.
 	 * @param string                            $withdrawals The withdrawals table's full name.
+	 * @param string                            $relayed     The relayed texts table's full name;
+	 *     '' where it does not exist (the tables of version 0.2.0, read by `ext` when the files
+	 *     were replaced before the extension was disabled): nothing is on record then.
 	 */
-	public function __construct(\phpbb\db\driver\driver_interface $db, $reports, $withdrawals)
+	public function __construct(\phpbb\db\driver\driver_interface $db, $reports, $withdrawals, $relayed)
 	{
 		$this->db = $db;
 		$this->reports = $reports;
 		$this->withdrawals = $withdrawals;
+		$this->relayed = $relayed;
+	}
+
+	/**
+	 * Whether the tables are still there: "Delete data" may drop them while another process
+	 * waits for the gateway.
+	 *
+	 * @return bool
+	 */
+	public function exists()
+	{
+		// phpBB ends the request on an SQL error unless it is asked to return it.
+		$this->db->sql_return_on_error(true);
+		$found = true;
+		foreach (array($this->reports, $this->withdrawals, $this->relayed) as $table)
+		{
+			$result = $this->db->sql_query_limit('SELECT key_fp FROM ' . $table, 1);
+			$found = $found && $result !== false;
+			if ($result !== false)
+			{
+				$this->db->sql_freeresult($result);
+			}
+		}
+		$this->db->sql_return_on_error(false);
+		return $found;
 	}
 
 	/**
@@ -108,8 +145,19 @@ class report_store
 	 */
 	public function due_reports($now, $limit)
 	{
-		return $this->select($this->reports, "(status = '" . self::QUEUED . "' AND retry_at <= " . (int) $now . ")
-			OR (status = '" . self::SENDING . "' AND started_at <= " . ((int) $now - self::STALE_S) . ')', 'report_id', 'report_id', $limit);
+		return $this->select($this->reports, self::report_is_due($now), 'report_id', 'report_id', $limit);
+	}
+
+	/**
+	 * The condition of a report to send now.
+	 *
+	 * @param int $now Unix seconds.
+	 * @return string
+	 */
+	protected static function report_is_due($now)
+	{
+		return "((status = '" . self::QUEUED . "' AND retry_at <= " . (int) $now . ")
+			OR (status = '" . self::SENDING . "' AND started_at <= " . ((int) $now - self::STALE_S) . '))';
 	}
 
 	/**
@@ -136,78 +184,231 @@ class report_store
 	}
 
 	/**
-	 * A report goes out: the moment is kept, and whether its request carries the text.
+	 * Takes a due report for one request and marks it as on its way, and whether it holds a
+	 * text - before the consent is read, so that a withdrawal queued from here on waits for this
+	 * request (R6). Of two runs that read the same row, one takes it.
 	 *
-	 * @param int  $id        The report.
-	 * @param int  $now       Unix seconds.
-	 * @param bool $with_text Whether `tekst` is in the request.
-	 * @param string $key_fp  The fingerprint of the key it goes under: kept, with the moment
-	 *     (`text_at`), when the request carries the text (only that key can withdraw it), and
-	 *     never wiped by a later one that does not.
+	 * @param int $id  The report.
+	 * @param int $now Unix seconds: the claim's moment, which every later write names.
+	 * @return bool True for the one caller that took it; false too when the row is gone.
+	 */
+	public function claim_report($id, $now)
+	{
+		$this->db->sql_query('UPDATE ' . $this->reports . " SET status = '" . self::SENDING . "', started_at = " . (int) $now . ",
+			text_sent = CASE WHEN assessed_text <> '' THEN 1 ELSE 0 END, attempts = attempts + 1
+			WHERE report_id = " . (int) $id . ' AND ' . self::report_is_due($now));
+		return (int) $this->db->sql_affectedrows() === 1;
+	}
+
+	/**
+	 * Gives a claimed report back unsent: it waits as it did.
+	 *
+	 * @param int $id      The report.
+	 * @param int $started The claim's moment.
 	 * @return void
 	 */
-	public function mark_sending($id, $now, $with_text, $key_fp = '')
+	public function release_report($id, $started)
 	{
-		$this->db->sql_query('UPDATE ' . $this->reports . " SET status = '" . self::SENDING . "', started_at = " . (int) $now . ',
-			text_sent = ' . ($with_text ? 1 : 0) . ', attempts = attempts + 1'
-			. (($with_text && self::fingerprint($key_fp) !== '') ? ", key_fp = '" . self::fingerprint($key_fp) . "', text_at = " . (int) $now : '')
-			. ' WHERE report_id = ' . (int) $id);
+		$this->update_claimed($id, $started, "status = '" . self::QUEUED . "', text_sent = 0, attempts = attempts - 1");
+	}
+
+	/**
+	 * Changes a report while the claim made at a moment still holds it: never a row that was
+	 * deleted, or taken by another run, meanwhile.
+	 *
+	 * @param int    $id      The report.
+	 * @param int    $started The claim's moment.
+	 * @param string $set     The assignments (already escaped).
+	 * @return void
+	 */
+	protected function update_claimed($id, $started, $set)
+	{
+		$this->db->sql_query('UPDATE ' . $this->reports . ' SET ' . $set . ' WHERE report_id = ' . (int) $id . "
+			AND status = '" . self::SENDING . "' AND started_at = " . (int) $started);
 	}
 
 	/**
 	 * A report the gateway did not count: the same report, later.
 	 *
 	 * @param int    $id         The report.
+	 * @param int    $started    The claim's moment.
 	 * @param int    $retry_at   Unix seconds.
 	 * @param string $error_code Why (a label, never content).
 	 * @return void
 	 */
-	public function mark_retry($id, $retry_at, $error_code)
+	public function mark_retry($id, $started, $retry_at, $error_code)
 	{
-		$this->db->sql_query('UPDATE ' . $this->reports . " SET status = '" . self::QUEUED . "', retry_at = " . (int) $retry_at . ",
-			error_code = '" . $this->db->sql_escape(self::code($error_code)) . "' WHERE report_id = " . (int) $id);
+		$this->update_claimed($id, $started, "status = '" . self::QUEUED . "', retry_at = " . (int) $retry_at . ",
+			error_code = '" . $this->db->sql_escape(self::code($error_code)) . "'");
 	}
 
 	/**
 	 * A report the gateway counted (`200`): final. The text it held goes.
 	 *
 	 * @param int    $id      The report.
+	 * @param int    $started The claim's moment.
 	 * @param string $outcome The `przekazanie` the answer carried.
 	 * @param int    $now     Unix seconds.
 	 * @return void
 	 */
-	public function finish_report($id, $outcome, $now)
+	public function finish_report($id, $started, $outcome, $now)
 	{
-		$this->db->sql_query('UPDATE ' . $this->reports . " SET status = '" . self::SENT . "', assessed_text = '',
-			outcome = '" . $this->db->sql_escape(self::code($outcome)) . "', error_code = '', handled_at = " . (int) $now . '
-			WHERE report_id = ' . (int) $id);
+		$this->update_claimed($id, $started, "status = '" . self::SENT . "', assessed_text = '',
+			outcome = '" . $this->db->sql_escape(self::code($outcome)) . "', error_code = '', handled_at = " . (int) $now);
 	}
 
 	/**
 	 * A report the gateway refused as a wrong request: never sent again. The text goes.
 	 *
 	 * @param int    $id         The report.
+	 * @param int    $started    The claim's moment.
 	 * @param string $error_code The refusal's code.
 	 * @param int    $now        Unix seconds.
 	 * @return void
 	 */
-	public function refuse_report($id, $error_code, $now)
+	public function refuse_report($id, $started, $error_code, $now)
 	{
-		$this->db->sql_query('UPDATE ' . $this->reports . " SET status = '" . self::REFUSED . "', assessed_text = '',
-			error_code = '" . $this->db->sql_escape(self::code($error_code)) . "', handled_at = " . (int) $now . '
-			WHERE report_id = ' . (int) $id);
+		$this->update_claimed($id, $started, "status = '" . self::REFUSED . "', assessed_text = '',
+			error_code = '" . $this->db->sql_escape(self::code($error_code)) . "', handled_at = " . (int) $now);
 	}
 
 	/**
-	 * Takes the stored text out of a report that waits (the consent is off now, or the text
-	 * is not the one assessed).
+	 * Takes the stored text out of a claimed report (the consent is off now, or the text is not
+	 * the one assessed): it goes without it.
 	 *
-	 * @param int $id The report.
+	 * @param int $id      The report.
+	 * @param int $started The claim's moment.
 	 * @return void
 	 */
-	public function clear_text($id)
+	public function clear_text($id, $started)
 	{
-		$this->db->sql_query('UPDATE ' . $this->reports . " SET assessed_text = '' WHERE report_id = " . (int) $id);
+		$this->update_claimed($id, $started, "assessed_text = '', text_sent = 0");
+	}
+
+	/**
+	 * Records that a claimed report's text leaves the forum under a key - before it does: with
+	 * no answer, or a process that dies, the text counts as relayed and has to be withdrawn.
+	 *
+	 * @param int    $id      The report.
+	 * @param int    $started The claim's moment.
+	 * @param string $key_fp  The fingerprint of the key it goes under: only that key can withdraw
+	 *     it.
+	 * @return void
+	 */
+	public function mark_relayed($id, $started, $key_fp)
+	{
+		$fp = self::fingerprint($key_fp);
+		if ($fp === '' || $this->relayed === '')
+		{
+			return;
+		}
+		$this->db->sql_query('INSERT INTO ' . $this->relayed . ' ' . $this->db->sql_build_array('INSERT', array(
+			'key_fp'     => $fp,
+			'report_id'  => (int) $id,
+			'relayed_at' => (int) $started,
+		)));
+		$this->update_claimed($id, $started, "key_fp = '" . $fp . "', text_at = " . (int) $started);
+	}
+
+	/**
+	 * Takes {@see mark_relayed} back: the gateway's answer says that this request's text did not
+	 * reach the review. What an earlier request left there stays on record.
+	 *
+	 * @param array<string,mixed> $report  The report as it was claimed.
+	 * @param int                 $started The claim's moment.
+	 * @return void
+	 */
+	public function unmark_relayed(array $report, $started)
+	{
+		$id = (int) $report['report_id'];
+		$this->db->sql_query('DELETE FROM ' . $this->relayed . ' WHERE report_id = ' . $id . ' AND relayed_at = ' . (int) $started);
+		$this->update_claimed($id, $started, "key_fp = '" . self::fingerprint($report['key_fp']) . "', text_at = " . (int) $report['text_at']);
+	}
+
+	/**
+	 * Keeps one record of a key's texts, the newest: the older ones say nothing it does not.
+	 * Called once that one's text may be at the review.
+	 *
+	 * @param int    $id      The report.
+	 * @param int    $started The claim's moment.
+	 * @param string $key_fp  The key's fingerprint.
+	 * @return void
+	 */
+	public function merge_relayed($id, $started, $key_fp)
+	{
+		$own = $this->maximum($this->relayed, 'relay_id', 'report_id = ' . (int) $id . ' AND relayed_at = ' . (int) $started);
+		$this->db->sql_query('DELETE FROM ' . $this->relayed . " WHERE key_fp = '" . self::fingerprint($key_fp) . "' AND relay_id < " . $own);
+	}
+
+	/**
+	 * Every key a text left under, with no withdrawal of everything confirmed for it since.
+	 *
+	 * @return array<string,int> The key's fingerprint => when a text last left.
+	 */
+	public function relayed()
+	{
+		$keys = array();
+		if ($this->relayed === '')
+		{
+			return $keys;
+		}
+		$result = $this->db->sql_query('SELECT key_fp, MAX(relayed_at) AS last_at FROM ' . $this->relayed . ' GROUP BY key_fp');
+		while ($row = $this->db->sql_fetchrow($result))
+		{
+			$keys[(string) $row['key_fp']] = (int) $row['last_at'];
+		}
+		$this->db->sql_freeresult($result);
+		return $keys;
+	}
+
+	/**
+	 * Takes the consent back for everything: queues a withdrawal of everything for the current
+	 * key, and for every other key a text left under that has none open, and deletes the texts
+	 * the waiting reports hold.
+	 *
+	 * @param string $key_fp The current key's fingerprint.
+	 * @param int    $now    Unix seconds.
+	 * @return void
+	 */
+	public function withdraw_everything($key_fp, $now)
+	{
+		$this->db->sql_transaction('begin');
+		try
+		{
+			$this->queue_withdrawal(self::ALL, '', $now, $key_fp);
+			$this->withdraw_relayed($now);
+			$this->db->sql_transaction('commit');
+		}
+		catch (\Throwable $e)
+		{
+			$this->db->sql_transaction('rollback');
+			throw $e;
+		}
+	}
+
+	/**
+	 * While the consent is off: no waiting report holds a text, and every key a text left under
+	 * has a withdrawal of everything on its way - also when the consent went off without the
+	 * settings page (a value changed or restored in the database, phpBB's `config:set`).
+	 *
+	 * @param int $now Unix seconds.
+	 * @return void
+	 */
+	public function withdraw_relayed($now)
+	{
+		$this->db->sql_query('UPDATE ' . $this->reports . " SET assessed_text = '' WHERE assessed_text <> ''");
+		$keys = $this->relayed();
+		foreach ($keys ? $this->open_withdrawals() : array() as $row)
+		{
+			if ($row['scope'] === self::ALL)
+			{
+				unset($keys[(string) $row['key_fp']]);
+			}
+		}
+		foreach (array_keys($keys) as $fp)
+		{
+			$this->insert_withdrawal(self::ALL, '', $now, (string) $fp);
+		}
 	}
 
 	/**
@@ -262,9 +463,9 @@ class report_store
 	}
 
 	/**
-	 * Whether a text was relayed under a key and no confirmed withdrawal of everything for that
-	 * key came after it: such a key must not be replaced, because only it can take the text
-	 * back at the review.
+	 * Whether a text was relayed under a key and no withdrawal of everything was confirmed for
+	 * that key since: such a key must not be replaced, because only it can take the text back at
+	 * the review.
 	 *
 	 * @param string $key_fp The key's fingerprint.
 	 * @return bool
@@ -272,35 +473,25 @@ class report_store
 	public function texts_relayed_under($key_fp)
 	{
 		$fp = self::fingerprint($key_fp);
-		if ($fp === '')
+		$relayed = $this->relayed();
+		if ($fp === '' || !isset($relayed[$fp]))
 		{
 			return false;
 		}
 		// A key the gateway says is not a key (`401` with the gateway's own `brak_klucza`) cannot
-		// confirm its withdrawal ever: the lock would hold the administrator out for the 30 days
-		// of the retention. Nothing else releases it - not a `403` (`nie_ta_powierzchnia`), not a
-		// `401` that is not the gateway's (a proxy, a firewall, HTML): that fails closed. The
-		// reference is the EARLIEST refusal of any open withdrawal of everything for the key,
-		// whatever it answers now (a later withdrawal of the same key is refused later, and a text
-		// that left between them must keep the lock), and a text that left under the key after it
-		// locks again. The withdrawals stay open and visible; the README sends the administrator
-		// to the gateway's operator.
+		// confirm its withdrawal ever: the lock would hold the administrator out for good.
+		// Nothing else releases it - not a `403` (`nie_ta_powierzchnia`), not a `401` that is not
+		// the gateway's (a proxy, a firewall, HTML): that fails closed. The reference is the
+		// EARLIEST refusal of any open withdrawal of everything for the key, whatever it answers
+		// now (a later withdrawal of the same key is refused later, and a text that left between
+		// them must keep the lock), and a text that left under the key after it locks again. The
+		// withdrawals stay open and visible; the README sends the administrator to the gateway's
+		// operator.
 		$result = $this->db->sql_query('SELECT MIN(refused_at) AS first_at, SUM(CASE WHEN http_status = 401 AND error_code = \'' . self::REVOKED . '\' THEN 1 ELSE 0 END) AS revoked FROM ' . $this->withdrawals . "
 			WHERE scope = '" . self::ALL . "' AND status = '" . self::QUEUED . "' AND key_fp = '" . $fp . "' AND refused_at > 0");
 		$row = $this->db->sql_fetchrow($result);
 		$this->db->sql_freeresult($result);
-		if ($row && (int) $row['revoked'] > 0 && (int) $row['first_at'] > 0
-			&& $this->count($this->reports, "key_fp = '" . $fp . "' AND text_at > " . (int) $row['first_at']) === 0)
-		{
-			return false;
-		}
-		$result = $this->db->sql_query('SELECT MAX(created_at) AS since FROM ' . $this->withdrawals . "
-			WHERE scope = '" . self::ALL . "' AND status = '" . self::DONE . "' AND key_fp = '" . $fp . "'");
-		$row = $this->db->sql_fetchrow($result);
-		$this->db->sql_freeresult($result);
-		$since = $row ? (int) $row['since'] : 0;
-		// The moment the TEXT left, not the last try of a report that went on without it.
-		return $this->count($this->reports, "key_fp = '" . $fp . "' AND text_at > " . $since) > 0;
+		return !($row && (int) $row['revoked'] > 0 && $relayed[$fp] <= (int) $row['first_at']);
 	}
 
 	/**
@@ -319,7 +510,8 @@ class report_store
 	}
 
 	/**
-	 * Withdrawals to send now.
+	 * Withdrawals to send now: those of everything first, so no number of single ones, and no
+	 * refusal of one, keeps them waiting.
 	 *
 	 * @param int    $now    Unix seconds.
 	 * @param int    $limit  At most this many.
@@ -330,7 +522,53 @@ class report_store
 	public function due_withdrawals($now, $limit, $key_fp = '')
 	{
 		return $this->select($this->withdrawals, "status = '" . self::QUEUED . "' AND retry_at <= " . (int) $now
-			. " AND key_fp IN ('', '" . self::fingerprint($key_fp) . "')", 'withdrawal_id', 'withdrawal_id', $limit);
+			. " AND key_fp IN ('', '" . self::fingerprint($key_fp) . "')",
+			"CASE WHEN scope = '" . self::ALL . "' THEN 0 ELSE 1 END, withdrawal_id", 'withdrawal_id', $limit);
+	}
+
+	/**
+	 * The newest open withdrawal of everything for a key, due or not.
+	 *
+	 * @param string $key_fp The key's fingerprint.
+	 * @return array<string,mixed>|null
+	 */
+	public function open_withdrawal_of_everything($key_fp)
+	{
+		$rows = $this->select($this->withdrawals, "status = '" . self::QUEUED . "' AND scope = '" . self::ALL . "'
+			AND key_fp = '" . self::fingerprint($key_fp) . "'", 'withdrawal_id DESC', 'withdrawal_id', 1);
+		return $rows ? reset($rows) : null;
+	}
+
+	/**
+	 * Takes an open withdrawal for one request, and puts its next one off, so that two runs do
+	 * not both send it and one that dies is followed by another.
+	 *
+	 * @param int  $id  The withdrawal.
+	 * @param int  $now Unix seconds.
+	 * @param bool $any Also one that is not due yet (the extension is being disabled or deleted).
+	 * @return bool True for the one caller that took it; false too when it is not open any more.
+	 */
+	public function claim_withdrawal($id, $now, $any = false)
+	{
+		$this->db->sql_query('UPDATE ' . $this->withdrawals . ' SET attempts = attempts + 1, retry_at = ' . ((int) $now + self::STALE_S) . '
+			WHERE withdrawal_id = ' . (int) $id . " AND status = '" . self::QUEUED . "'" . ($any ? '' : ' AND retry_at <= ' . (int) $now));
+		return (int) $this->db->sql_affectedrows() === 1;
+	}
+
+	/**
+	 * What a withdrawal of everything sent now covers: every withdrawal queued, and every text
+	 * recorded as relayed, so far. By row id, not by time: a text may leave in the same second.
+	 *
+	 * @param string $key_fp The fingerprint of the key it is sent under.
+	 * @return array{withdrawals:int,relayed:int}
+	 */
+	public function covered_now($key_fp)
+	{
+		$where = "key_fp = '" . self::fingerprint($key_fp) . "'";
+		return array(
+			'withdrawals' => $this->maximum($this->withdrawals, 'withdrawal_id', $where),
+			'relayed'     => ($this->relayed !== '') ? $this->maximum($this->relayed, 'relay_id', $where) : 0,
+		);
 	}
 
 	/**
@@ -364,21 +602,46 @@ class report_store
 		$revoked = ((int) $http_status === 401 && self::code($error_code) === self::REVOKED);
 		$this->db->sql_query('UPDATE ' . $this->withdrawals . ' SET '
 			. ($revoked ? 'refused_at = CASE WHEN refused_at > 0 THEN refused_at ELSE ' . (int) $now . ' END, ' : '')
-			. 'attempts = attempts + 1, http_status = ' . (int) $http_status . ', retry_at = ' . (int) $retry_at . ",
-			error_code = '" . $this->db->sql_escape(self::code($error_code)) . "' WHERE withdrawal_id = " . (int) $id);
+			. 'http_status = ' . (int) $http_status . ', retry_at = ' . (int) $retry_at . ",
+			error_code = '" . $this->db->sql_escape(self::code($error_code)) . "' WHERE withdrawal_id = " . (int) $id . " AND status = '" . self::QUEUED . "'");
 	}
 
 	/**
-	 * A withdrawal the gateway confirmed (`200`): final, whether or not it found anything.
+	 * A withdrawal the gateway confirmed (`200`): final, whether or not it found anything. One
+	 * of everything also ends what it covered: the key's withdrawals queued before it, and the
+	 * record of the texts relayed before it.
 	 *
-	 * @param int $id  The withdrawal.
-	 * @param int $now Unix seconds.
+	 * @param array<string,mixed>                $withdrawal The withdrawal.
+	 * @param int                                $now        Unix seconds.
+	 * @param string                             $key_fp     The fingerprint of the key it went under.
+	 * @param array{withdrawals:int,relayed:int} $covered    {@see covered_now}, read before it was sent.
 	 * @return void
 	 */
-	public function finish_withdrawal($id, $now)
+	public function finish_withdrawal(array $withdrawal, $now, $key_fp, array $covered)
 	{
-		$this->db->sql_query('UPDATE ' . $this->withdrawals . " SET status = '" . self::DONE . "', error_code = '', handled_at = " . (int) $now . '
-			WHERE withdrawal_id = ' . (int) $id);
+		$where = 'withdrawal_id = ' . (int) $withdrawal['withdrawal_id'];
+		$fp = self::fingerprint($key_fp);
+		$all = ($withdrawal['scope'] === self::ALL);
+		if ($all)
+		{
+			$where = '(' . $where . " OR (key_fp = '" . $fp . "' AND withdrawal_id <= " . (int) $covered['withdrawals'] . '))';
+		}
+		$this->db->sql_transaction('begin');
+		try
+		{
+			$this->db->sql_query('UPDATE ' . $this->withdrawals . " SET status = '" . self::DONE . "', error_code = '', handled_at = " . (int) $now . "
+				WHERE status = '" . self::QUEUED . "' AND " . $where);
+			if ($all && $this->relayed !== '')
+			{
+				$this->db->sql_query('DELETE FROM ' . $this->relayed . " WHERE key_fp = '" . $fp . "' AND relay_id <= " . (int) $covered['relayed']);
+			}
+			$this->db->sql_transaction('commit');
+		}
+		catch (\Throwable $e)
+		{
+			$this->db->sql_transaction('rollback');
+			throw $e;
+		}
 	}
 
 	/**
@@ -394,8 +657,9 @@ class report_store
 	}
 
 	/**
-	 * Whether a withdrawal that covers an item id was queued at or after a moment: a report
-	 * whose request left at that moment may have reached the review after it.
+	 * Whether a withdrawal that covers an item id was queued at or after a moment and is confirmed
+	 * already: a report whose request left at that moment may have reached the review after it.
+	 * (One still open is sent after the report anyway.)
 	 *
 	 * @param string $item_id The item id.
 	 * @param int    $since   Unix seconds.
@@ -403,7 +667,7 @@ class report_store
 	 */
 	public function withdrawn_since($item_id, $since)
 	{
-		return $this->count($this->withdrawals, "(scope = '" . self::ALL . "' OR item_id = '" . $this->db->sql_escape((string) $item_id) . "')
+		return $this->count($this->withdrawals, "status = '" . self::DONE . "' AND (scope = '" . self::ALL . "' OR item_id = '" . $this->db->sql_escape((string) $item_id) . "')
 			AND created_at >= " . (int) $since) > 0;
 	}
 
@@ -424,7 +688,8 @@ class report_store
 	 * Forgets what is old (A8): every report queued before a moment - one that still holds a
 	 * text included, sent or not - and the withdrawals that were confirmed before it. A
 	 * withdrawal that is not confirmed yet is not forgotten here ({@see drop_undeliverable} drops
-	 * the two kinds that can do nothing).
+	 * those of a key the gateway does not know, {@see drop_void} those that cover nothing). The
+	 * record that a text left under a key stays: only its withdrawal ends it.
 	 *
 	 * @param int $cutoff Unix seconds.
 	 * @return int Rows deleted.
@@ -439,14 +704,11 @@ class report_store
 
 	/**
 	 * Forgets the open withdrawals that can never be delivered (a deliberate narrowing of R6's
-	 * "never dropped", recorded in the R6 row of `docs/development.md`): one the gateway refused
-	 * as an unknown key (`401`, `brak_klucza`), of either scope, once it is older than the
-	 * cutoff. No key can send it, and what it would take back is past the retention.
-	 *
-	 * Nothing else: a withdrawal for another key stays queued, whatever the reports still held
-	 * say about that key (they are forgotten after 30 days, and a text may leave between the
-	 * consent being read and the report being marked): the key may come back, and it costs one
-	 * row.
+	 * "never dropped", recorded in the R6 row of `docs/development.md`): one the gateway refuses
+	 * as an unknown key (`401`, `brak_klucza`), of either scope, 30 days after it FIRST did - not
+	 * after it was queued: a gateway that was down for a month must not make the first refusal
+	 * the last. No key can send it, and what it would take back is past the retention. With one
+	 * of everything goes the record of the texts that left before that refusal.
 	 *
 	 * @param int $cutoff Unix seconds.
 	 * @return array<string,int> Rows dropped by scope (`all`, `id`): the counts to be logged,
@@ -455,14 +717,63 @@ class report_store
 	public function drop_undeliverable($cutoff)
 	{
 		$dropped = array(self::ALL => 0, self::ONE => 0);
-		foreach (array(self::ALL, self::ONE) as $scope)
+		$rows = $this->select($this->withdrawals, "status = '" . self::QUEUED . "' AND key_fp <> '' AND http_status = 401
+			AND error_code = '" . self::REVOKED . "' AND refused_at > 0 AND refused_at < " . (int) $cutoff, 'withdrawal_id', 'withdrawal_id', 1000);
+		foreach ($rows as $id => $row)
 		{
-			$where = "status = '" . self::QUEUED . "' AND scope = '" . $scope . "' AND key_fp <> '' AND http_status = 401
-				AND error_code = '" . self::REVOKED . "' AND created_at < " . (int) $cutoff;
-			$dropped[$scope] = $this->count($this->withdrawals, $where);
-			$this->db->sql_query('DELETE FROM ' . $this->withdrawals . ' WHERE ' . $where);
+			$scope = ($row['scope'] === self::ALL) ? self::ALL : self::ONE;
+			$this->db->sql_query('DELETE FROM ' . $this->withdrawals . ' WHERE withdrawal_id = ' . (int) $id);
+			$dropped[$scope]++;
+			if ($scope === self::ALL)
+			{
+				$this->db->sql_query('DELETE FROM ' . $this->relayed . " WHERE key_fp = '" . self::fingerprint($row['key_fp']) . "'
+					AND relayed_at <= " . (int) $row['refused_at']);
+			}
 		}
 		return $dropped;
+	}
+
+	/**
+	 * Drops the open withdrawals of a key that another one has replaced and under which no text
+	 * is on record: there is nothing to take back, and no key left to ask with. One of a key with
+	 * a text keeps waiting for that key. With no key set the same key may come back, so the
+	 * withdrawal waits for it until the cutoff.
+	 *
+	 * @param string $key_fp The current key's fingerprint, '' for none.
+	 * @param int    $cutoff Unix seconds.
+	 * @return int Rows dropped.
+	 */
+	public function drop_void($key_fp, $cutoff)
+	{
+		$dropped = 0;
+		if ($this->relayed === '')
+		{
+			// No record says what a withdrawal covers.
+			return $dropped;
+		}
+		$current = self::fingerprint($key_fp);
+		$relayed = $this->relayed();
+		foreach ($this->open_withdrawals() as $id => $row)
+		{
+			$fp = (string) $row['key_fp'];
+			if ($fp !== '' && $fp !== $current && !isset($relayed[$fp]) && ($current !== '' || (int) $row['created_at'] < (int) $cutoff))
+			{
+				$this->db->sql_query('DELETE FROM ' . $this->withdrawals . ' WHERE withdrawal_id = ' . (int) $id);
+				$dropped++;
+			}
+		}
+		return $dropped;
+	}
+
+	/**
+	 * Whether anything is left to withdraw: a withdrawal not confirmed, or a text relayed with
+	 * none queued.
+	 *
+	 * @return bool
+	 */
+	public function anything_to_withdraw()
+	{
+		return $this->count($this->withdrawals, "status = '" . self::QUEUED . "'") > 0 || $this->relayed() !== array();
 	}
 
 	/**
@@ -498,6 +809,20 @@ class report_store
 		$row = $this->db->sql_fetchrow($result);
 		$this->db->sql_freeresult($result);
 		return $row ? (int) $row['total'] : 0;
+	}
+
+	/**
+	 * @param string $table  The table.
+	 * @param string $column A numeric column.
+	 * @param string $where  The condition.
+	 * @return int Its greatest value, 0 for no row.
+	 */
+	protected function maximum($table, $column, $where)
+	{
+		$result = $this->db->sql_query('SELECT MAX(' . $column . ') AS top FROM ' . $table . ' WHERE ' . $where);
+		$row = $this->db->sql_fetchrow($result);
+		$this->db->sql_freeresult($result);
+		return $row ? (int) $row['top'] : 0;
 	}
 
 	/**
