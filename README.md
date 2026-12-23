@@ -547,7 +547,8 @@ prawdziwym forum phpBB 3.3 (zadanie `phpbb-functional` w CI).
 W czasie **aktualizacji phpBB** (katalog `install/` na serwerze) phpBB pokazuje każdemu stronę
 „forum wyłączone” i nie dopuszcza do rozszerzenia żadnego żądania. Doręczenie werdyktu dostaje wtedy
 tę stronę z kodem `503`, więc brama ponawia je, aż usuniesz katalog `install/`. Ponawia jednak tylko
-do upływu 15 minut od przyjęcia postu: gdy aktualizacja trwa dłużej, werdykt nie dochodzi, a post
+przez ograniczony czas: przy ustawieniach domyślnych przestaje około 2,5 minuty przed upływem 15 minut
+od przyjęcia postu. Gdy aktualizacja trwa dłużej, werdykt nie dochodzi, a post
 po czasie oczekiwania obsługuje tryb awarii (fail-closed: zostaje w kolejce dla moderatora). Dlatego
 na czas dłuższej aktualizacji wyłącz ocenianie w ustawieniach rozszerzenia: po ponownym włączeniu
 czekające posty są wysyłane do bramy od nowa. Gdy aktualizacja wymienia pliki albo wyłącza
