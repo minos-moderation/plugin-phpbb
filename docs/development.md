@@ -481,7 +481,10 @@ verdict, and withdrawing consent"); this is how phpBB carries them out.
     `LOG_GENERAL_ERROR` (the extension's language files are not loaded any more); the extension
     manager's last message, by the template variable `L_EXTENSION_DISABLE_SUCCESS` or
     `L_EXTENSION_DELETE_DATA_SUCCESS`, which phpBB's `lang()` template function prefers to the
-    language string; and stderr in `phpbbcli.php`.
+    language string; and stderr in `phpbbcli.php`. phpBB runs every step of a deletion in one
+    request, yet past half of `max_execution_time` (at once where it is 0) also tells the browser
+    to come back for the next one: the last step takes that back (`S_NEXT_STEP`, `META`), or the
+    message would be gone before anyone read it.
   - *"Delete data" while a cron run waits for a text's answer:* the run finds the tables gone
     (`report_store::exists`; an SQL error would end phpBB's request) and asks for `wszystkie`
     itself.

@@ -119,7 +119,7 @@ class ext extends \phpbb\extension\base
 	 * the key and the tables still exist - whenever a key is set, also with the consent off and
 	 * nothing on record (a restored database may have lost the record, and no later run comes).
 	 * Never blocks: what the gateway does not confirm dies with the tables, and the administrator
-	 * is told ({@see tell}), also when phpBB finishes the deletion in a later request.
+	 * is told by the step that ends the deletion ({@see tell}), in whichever request that is.
 	 *
 	 * @param mixed $old_state The state the last step left: {@see WITHDRAWN} or {@see LEFT} once
 	 *     the withdrawal was tried; anything else (also what an enabling that was interrupted left)
@@ -136,13 +136,13 @@ class ext extends \phpbb\extension\base
 				$this->log_left('MINOS_DELETED_NOT_WITHDRAWN');
 			}
 		}
-		if ($old_state === self::LEFT)
-		{
-			$this->tell('EXTENSION_DELETE_DATA_SUCCESS', 'MINOS_DELETED_NOT_WITHDRAWN');
-		}
 		if (parent::purge_step($old_state) !== false)
 		{
 			return $old_state;
+		}
+		if ($old_state === self::LEFT)
+		{
+			$this->tell('EXTENSION_DELETE_DATA_SUCCESS', 'MINOS_DELETED_NOT_WITHDRAWN');
 		}
 		// The migration that added it removes it, unless it never ran (files replaced, then deleted).
 		$this->container->get('config')->delete(settings::LEAVING, false);
@@ -279,7 +279,13 @@ class ext extends \phpbb\extension\base
 		try
 		{
 			$this->container->get('template')->assign_vars(array(
-				'L_' . $page => $this->container->get('language')->lang($page) . '<br><br><strong>' . htmlspecialchars($this->text($message), ENT_COMPAT, 'UTF-8') . '</strong>',
+				// The step after which nothing is left to do. Past half of `max_execution_time` - at
+				// once where that is 0 - phpBB has already asked the browser to come back for the next
+				// step, although it runs them all in this request: the message would be gone, with no
+				// extension left to say it again.
+				'S_NEXT_STEP' => false,
+				'META'        => '',
+				'L_' . $page  => $this->container->get('language')->lang($page) . '<br><br><strong>' . htmlspecialchars($this->text($message), ENT_COMPAT, 'UTF-8') . '</strong>',
 			));
 		}
 		catch (\Throwable $e)

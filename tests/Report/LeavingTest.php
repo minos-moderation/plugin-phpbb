@@ -227,6 +227,28 @@ final class LeavingTest extends ReportCase
 		self::assertCount(1, $this->board->log->of('LOG_GENERAL_ERROR'), 'logged once');
 	}
 
+	/**
+	 * phpBB reverts one migration a step, all in one request, and past half of
+	 * `max_execution_time` (at once where it is 0) tells the browser to come back for the next one.
+	 * The step that ends it takes that back, or nobody would read the message.
+	 */
+	public function testTheMessageIsNotLostToPhpbbsNextStepPage(): void
+	{
+		$this->relayed();
+		$this->gateway->script[] = null;
+		$manager = $this->manager();
+		$manager->migrations_left = 1;
+		$next = array('S_NEXT_STEP' => true, 'META' => '<meta http-equiv="refresh" content="0; url=index.php" />');
+
+		$state = $manager->purge_step(false);
+		self::assertSame(ext::LEFT, $state);
+		$manager->template->assign_vars($next);
+		self::assertFalse($manager->purge_step($state));
+
+		self::assertSame(array(false, ''), array($manager->template->vars['S_NEXT_STEP'], $manager->template->vars['META']));
+		self::assertStringContainsString('nie potwierdziła wycofania', $manager->template->vars['L_EXTENSION_DELETE_DATA_SUCCESS']);
+	}
+
 	public function testADeletionAfterAnInterruptedEnablingStillWithdraws(): void
 	{
 		// What phpBB stores when an enabling stopped between two migrations.
