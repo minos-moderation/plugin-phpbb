@@ -496,10 +496,16 @@ verdict, and withdrawing consent"); this is how phpBB carries them out.
 - **Updating from 0.2.0** (`migrations/relayed_texts.php`): the record is filled from the reports
   that carried a text, except those whose one request the gateway itself refused or whose text was
   not taken (0.2.0 counted them and locked the key), and from the open withdrawals, whose reports
-  may be forgotten; a key a confirmed withdrawal covers gets none. Running it again changes
-  nothing. A known limit: a text that 0.2.0 relayed more than 30 days before the update, with the
-  consent still on, has no report left to be seen by; the ACP form, disabling and "Delete data"
-  withdraw it all the same, only a consent switched off in the database alone would miss it.
+  may be forgotten; a key a confirmed withdrawal covers gets none. 0.2.0 dated a text by the
+  beginning of its cron run, so a withdrawal covers it only when queued an hour (`RUN_S`, phpBB's
+  cron lock) after that, unless the text was counted at its first request. Running the migration
+  again changes nothing. A known limit: a text that 0.2.0 relayed more than 30 days before the
+  update has no report left to be seen by. In the documented order (disable, replace the files,
+  enable) it needs none: disabling 0.2.0 withdraws it, or leaves an open withdrawal, which is
+  recorded. With the files replaced first, disabling withdraws it too. Without either it stays
+  unrecorded: the key field is not locked, an open withdrawal of its key ends when the key is
+  replaced, and a consent switched off in the database alone is not withdrawn; switching it off
+  on the settings page, disabling and "Delete data" still withdraw it under its key.
 
 ## The shared rules
 

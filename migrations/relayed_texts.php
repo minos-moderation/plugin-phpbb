@@ -24,6 +24,9 @@ use minos\moderation\service\settings;
  */
 class relayed_texts extends \phpbb\db\migration\migration
 {
+	/** The longest a cron run lasts, in seconds: phpBB gives its lock to another one after an hour. */
+	const RUN_S = 3600;
+
 	/**
 	 * {@inheritdoc}
 	 */
@@ -94,7 +97,11 @@ class relayed_texts extends \phpbb\db\migration\migration
 	 * - A report that carried a text counts, unless its one request was refused by the gateway
 	 *   itself, or its text was not taken: version 0.2.0 counted those too, and the key could not
 	 *   be changed.
-	 * - Nothing counts that a withdrawal of everything, confirmed for the key, came after.
+	 * - Nothing counts that a withdrawal of everything, confirmed for the key, came after. Version
+	 *   0.2.0 dated a text by the beginning of its cron run, not by the moment it left, which may
+	 *   be after a withdrawal queued during that run: only one queued a whole run later covers it.
+	 *   A text counted (`sent`) at its first request is the exception, 0.2.0 withdrew it by itself
+	 *   when a withdrawal had come first. One too many is asked for rather than one too few.
 	 * - A withdrawal still open counts by itself: the report it is about may be forgotten already.
 	 *
 	 * @return void
@@ -119,7 +126,8 @@ class relayed_texts extends \phpbb\db\migration\migration
 			{
 				continue;
 			}
-			if ((int) $row['text_at'] > (isset($confirmed[$fp]) ? $confirmed[$fp] : 0))
+			$first = (int) $row['attempts'] === 1 && $row['status'] === report_store::SENT;
+			if (!isset($confirmed[$fp]) || (int) $row['text_at'] + ($first ? 0 : self::RUN_S) > $confirmed[$fp])
 			{
 				$found[$fp] = max(isset($found[$fp]) ? $found[$fp] : 0, (int) $row['text_at']);
 			}

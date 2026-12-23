@@ -264,6 +264,36 @@ final class RelayedRecordTest extends ReportCase
 		self::assertSame(4, (int) $this->board->db->pdo->query('SELECT COUNT(*) FROM phpbb_minos_relayed')->fetchColumn(), 'run again, it changes nothing');
 	}
 
+	/**
+	 * Version 0.2.0 dated a text by the beginning of its cron run: one that left after a
+	 * withdrawal queued during the run looks older than it, and is not covered by it.
+	 */
+	public function testAnUpdateFrom020KeepsATextThatMayHaveLeftAfterTheConfirmedWithdrawal(): void
+	{
+		$queue = $this->board->report_queue;
+		$run = 100000;
+		$this->legacyReport('left after it, no answer', $run, 'queued', '', 'network');
+		$this->legacyReport('still on its way', $run, 'sending');
+		$this->legacyReport('counted at the second request', $run, 'sent', 'przekazane', '', 2);
+		$this->legacyReport('counted at once', $run);
+		foreach (array('left after it, no answer', 'still on its way', 'counted at the second request', 'counted at once') as $key)
+		{
+			$queue->queue_withdrawal(report_store::ALL, '', $run + 3, hash('sha256', $key));
+		}
+		$this->legacyReport('withdrawn by a later run', $run, 'queued', '', 'network');
+		$queue->queue_withdrawal(report_store::ALL, '', $run + relayed_texts::RUN_S, hash('sha256', 'withdrawn by a later run'));
+		$this->board->db->sql_query("UPDATE phpbb_minos_withdrawals SET status = 'done'");
+
+		$this->migrate();
+
+		self::assertEqualsCanonicalizing(array(
+			hash('sha256', 'left after it, no answer'),
+			hash('sha256', 'still on its way'),
+			hash('sha256', 'counted at the second request'),
+		), array_keys($queue->relayed()), '0.2.0 withdrew the one counted at once by itself');
+		self::assertTrue($this->locked('left after it, no answer'));
+	}
+
 	public function testTheMigrationFollowsTheReportQueueAndSwitchesNothingOn(): void
 	{
 		$tools = new class {
