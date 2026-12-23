@@ -514,7 +514,8 @@ verdict, and withdrawing consent"); this is how phpBB carries them out.
     is queued, and `send_report` reads it after each claim. `enable_step` clears it.
   - *Then everything is withdrawn* (`report_sender::withdraw_now`): one request of 10 s, for the
     newest `wszystkie` of the current key, due or not, before any single one. While a text is in
-    flight a confirmation does not cover it: the withdrawal stays open and due, it is asked for
+    flight a confirmation does not cover it: the withdrawal stays open and due at any moment
+    (`retry_at` 0, because the run that sent the text compares by its own clock), it is asked for
     once more when the text was answered meanwhile, and otherwise by the run that sent the text.
     `disable_step` asks only when the consent is on or something is on record or open;
     `purge_step` whenever a key is set, also without the tables

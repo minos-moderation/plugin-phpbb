@@ -498,7 +498,9 @@ class report_sender
 			$this->settings->key_accepted($this->reader->read(), $live);
 			if ($in_flight)
 			{
-				$this->reports->mark_withdrawal_retry($id, $this->now(), report_store::ERROR_IN_FLIGHT, 200);
+				// Due at any moment, not from now on: the run that sent the text takes it, by its own
+				// clock, which may read an earlier second, and no later run may come.
+				$this->reports->mark_withdrawal_retry($id, 0, report_store::ERROR_IN_FLIGHT, 200);
 				return 0;
 			}
 			$this->reports->finish_withdrawal($withdrawal, $this->now(), $fingerprint, $covered);
