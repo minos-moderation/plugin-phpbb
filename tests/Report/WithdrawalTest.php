@@ -162,6 +162,26 @@ final class WithdrawalTest extends ReportCase
 		self::assertSame('queued', $this->reports($id)[0]['status']);
 	}
 
+	/**
+	 * A withdrawal nobody confirms is in the error log without anyone looking for it: once per
+	 * reason, not at every retry, and with no key.
+	 */
+	public function testAnUnconfirmedWithdrawalIsLoggedOncePerReason(): void
+	{
+		$this->board->reporter->withdraw_all($now = time());
+		$codes = function (): array {
+			return array_column(array_column($this->board->log->of('LOG_MINOS_WITHDRAWAL_UNCONFIRMED'), 'data'), 0);
+		};
+		foreach (array(503, 503, 500) as $i => $status)
+		{
+			$this->gateway->refuse($status, $status === 503 ? 'magazyn_niedostepny' : 'blad_serwera');
+			$this->cron($now + $i * 7200);
+		}
+
+		self::assertSame(array('magazyn_niedostepny', 'blad_serwera'), $codes());
+		self::assertStringNotContainsString(Board::KEY, serialize($this->board->log));
+	}
+
 	public function testAWithdrawalNeedsNoWebhookSecretOnlyTheKey(): void
 	{
 		$this->board->reporter->withdraw_all(time());

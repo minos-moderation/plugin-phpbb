@@ -166,6 +166,9 @@ final class RelayedRecordTest extends ReportCase
 		$this->cron($first + 31 * self::DAY);
 		self::assertCount(1, $this->board->report_queue->open_withdrawals());
 		self::assertSame(0, $this->board->settings->withdrawal_ended());
+		$this->gateway->refuse(403, 'nie_ta_powierzchnia');
+		$this->cron($first + 31 * self::DAY + 7200);
+		self::assertCount(1, $this->board->report_queue->open_withdrawals(), 'the gateway knows the key');
 		$this->gateway->script[] = self::unknownKey();
 		$this->cron($first + 32 * self::DAY);
 		self::assertSame(array(), $this->board->report_queue->open_withdrawals());
