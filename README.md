@@ -454,13 +454,14 @@ zastąpionego klucza, pod którym nie wysłano żadnego tekstu, niczego nie obej
 kluczem (wpis w dzienniku błędów podaje samą liczbę).
 
 **Unieważniony klucz możesz zmienić od razu.** Blokadę zdejmuje bez potwierdzenia tylko jedna
-odpowiedź: pierwsze `401` z kodem bramy `brak_klucza` (brama nie zna klucza) na wycofanie, a przy
-włączonej zgodzie na post albo zgłoszenie. Wycofanie dla starego klucza zostaje wtedy w kolejce i
-idzie do swojego końca (30 dni, patrz „Zadanie cron”), a panel mówi, że teksty przekazane pod tym
-kluczem trzeba wycofać u operatora bramy. Blokady nie zdejmuje `403` (`nie_ta_powierzchnia`), `401`
-spoza bramy (serwer pośredniczący, zapora, HTML, inny kod) ani błąd serwera, a jeśli po odmowie klucz
-znów zadziała (wyjdzie pod nim tekst, a przy włączonej zgodzie także: brama przyjmie post), blokada
-wraca i trwa do potwierdzenia wycofania wszystkiego. Zgodę wyłącza się dopiero po
+odpowiedź: pierwsze `401` z kodem bramy `brak_klucza` (brama nie zna klucza), na post, zgłoszenie
+albo wycofanie. Od tej chwili nowy klucz możesz wpisać w każdym momencie, cokolwiek brama odpowie
+później i cokolwiek innego zapiszesz w ustawieniach; blokada wraca dopiero, gdy brama przyjmie coś pod
+starym kluczem, bo wtedy klucz działa i może wycofać swoje teksty. Wycofanie dla starego klucza
+zostaje w kolejce i idzie do swojego końca (30 dni od zmiany, patrz „Zadanie cron”), a panel mówi, że
+teksty przekazane pod tym kluczem trzeba wycofać u operatora bramy. Blokady nie zdejmuje `403`
+(`nie_ta_powierzchnia`), `401` spoza bramy (serwer pośredniczący, zapora, HTML, inny kod) ani błąd
+serwera. Zgodę wyłącza się dopiero po
 zakolejkowaniu jej wycofania: gdy zapis się nie powiedzie, zgoda zostaje włączona, a ponowny zapis
 ponawia próbę.
 
@@ -501,7 +502,7 @@ potwierdzone wycofania — 30 dni po potwierdzeniu. Niepotwierdzone wycofanie cz
 godzinę); bez potwierdzenia kończy się tylko wtedy, gdy nikt już nie może go potwierdzić: gdy brama
 nadal nie zna klucza (`401` `brak_klucza`) 30 dni po pierwszej takiej odmowie — każda inna ostatnia
 odpowiedź znaczy, że potwierdzenie może jeszcze przyjść — albo 30 dni po zauważeniu, że forum nie ma
-już tego klucza. Wycofanie dla klucza, którego forum już nie ma i pod którym nie wysłano żadnego
+już tego klucza (także wtedy, gdy brama odrzuciła go wcześniej). Wycofanie dla klucza, którego forum już nie ma i pod którym nie wysłano żadnego
 tekstu, kończy się od razu. Wszystkie trafiają do dziennika błędów jako sama liczba, bez klucza. Zapis,
 że pod kluczem wysłano tekst, nie znika po 30 dniach: zostaje do potwierdzenia albo zakończenia
 wycofania wszystkiego. Wpisy w dzienniku

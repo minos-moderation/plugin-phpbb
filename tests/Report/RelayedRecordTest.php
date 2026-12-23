@@ -432,10 +432,47 @@ final class RelayedRecordTest extends ReportCase
 		self::assertSame(array('\minos\moderation\migrations\relayed_texts'), replaced_keys::depends_on());
 		self::assertFalse($migration->effectively_installed(), 'the column alone: the setting is still to come');
 		$config->set(settings::WITHDRAWAL_ENDED, 0);
+		self::assertFalse($migration->effectively_installed());
+		$config->set(settings::KEY_REFUSED, '');
 		self::assertTrue($migration->effectively_installed());
-		self::assertSame(array(array('config.add', array(settings::WITHDRAWAL_ENDED, 0, true))), $migration->update_data());
+		self::assertSame(array(
+			array('config.add', array(settings::WITHDRAWAL_ENDED, 0, true)),
+			array('config.add', array(settings::KEY_REFUSED, '', true)),
+			array('custom', array(array($migration, 'carry_refusal'))),
+		), $migration->update_data());
 		self::assertSame(array('phpbb_minos_withdrawals' => array_keys($migration->update_schema()['add_columns']['phpbb_minos_withdrawals'])),
 			$migration->revert_schema()['drop_columns']);
+	}
+
+	/**
+	 * An update that comes while the gateway refuses the forum's key as unknown: a new one can be
+	 * entered at once, not only after the next refusal.
+	 */
+	public function testTheMigrationCarriesOverTheRefusalOfTheForumsKeyOnly(): void
+	{
+		$fingerprint = hash('sha256', Board::KEY);
+		$this->board->db->pdo->exec('CREATE TABLE phpbb_config_text (config_name TEXT, config_value TEXT)');
+		$config = new \phpbb\config\config(array(settings::KEY_REFUSED => ''));
+		$migration = new replaced_keys($config, $this->board->db, null, './', 'php', Board::PREFIX);
+		$queue = $this->board->report_queue;
+		$queue->queue_withdrawal(report_store::ALL, '', 1000, $fingerprint);
+		$queue->queue_withdrawal(report_store::ALL, '', 1000, hash('sha256', self::KEY_B));
+		$queue->mark_withdrawal_retry(2, 9000, report_store::REVOKED, 401, 2000);
+		$migration->carry_refusal();
+		self::assertSame('', $config[settings::KEY_REFUSED], 'no key');
+		$this->board->db->pdo->exec("INSERT INTO phpbb_config_text VALUES ('" . settings::API_KEY . "', '" . Board::KEY . "')");
+		$migration->carry_refusal();
+		self::assertSame('', $config[settings::KEY_REFUSED], 'another key was refused');
+
+		$queue->mark_withdrawal_retry(1, 9000, report_store::REVOKED, 401, 3000);
+		$migration->carry_refusal();
+		self::assertSame($fingerprint . ' 3000', $config[settings::KEY_REFUSED]);
+		$queue->mark_withdrawal_retry(1, 9000, 'nie_ta_powierzchnia', 403, 4000);
+		$migration->carry_refusal();
+		self::assertSame($fingerprint . ' 3000', $config[settings::KEY_REFUSED], 'again changes nothing');
+		$config->set(settings::KEY_REFUSED, '');
+		$migration->carry_refusal();
+		self::assertSame('', $config[settings::KEY_REFUSED], 'the last answer was another');
 	}
 
 	public function testTheMigrationFollowsTheReportQueueAndSwitchesNothingOn(): void

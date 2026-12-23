@@ -255,6 +255,11 @@ class Board
 		{
 			$this->config->set($key, $value);
 		}
+		if (!isset($this->config[settings::KEY_REFUSED]))
+		{
+			// Kept over a later call: a key changed in the database leaves it as it is.
+			$this->config->set(settings::KEY_REFUSED, '', false);
+		}
 		foreach ($config_text + array(
 			settings::API_KEY        => self::KEY,
 			settings::WEBHOOK_SECRET => self::SECRET,

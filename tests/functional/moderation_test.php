@@ -531,10 +531,12 @@ class moderation_test extends \phpbb_functional_test_case
 		$this->tools()->sql_table_drop('phpbb_minos_relayed');
 		$db->sql_query('DELETE FROM ' . CONFIG_TABLE . " WHERE config_name = 'minos_moderation_leaving'");
 		$this->tools()->sql_column_remove('phpbb_minos_withdrawals', 'key_gone_at');
-		$db->sql_query('DELETE FROM ' . CONFIG_TABLE . " WHERE config_name = 'minos_moderation_withdrawal_ended'");
+		$db->sql_query('DELETE FROM ' . CONFIG_TABLE . " WHERE config_name IN ('minos_moderation_withdrawal_ended', 'minos_moderation_key_refused')");
 		$db->sql_query('DELETE FROM ' . MIGRATIONS_TABLE . " WHERE migration_name LIKE '%relayed_texts' OR migration_name LIKE '%replaced_keys'");
 		$fingerprint = hash('sha256', self::KEY);
 		$db->sql_query("INSERT INTO phpbb_minos_reports (assessed_text, status, key_fp, text_at, created_at) VALUES ('', 'sent', '" . $fingerprint . "', " . time() . ', ' . time() . ')');
+		// The gateway's last answer: it does not know the key.
+		$db->sql_query("INSERT INTO phpbb_minos_withdrawals (scope, item_id, status, key_fp, error_code, http_status, refused_at, created_at) VALUES ('all', '', 'queued', '" . $fingerprint . "', 'brak_klucza', 401, 1700000000, 1700000000)");
 		$this->purge_cache();
 
 		$this->install_ext(self::EXT);
@@ -545,11 +547,13 @@ class moderation_test extends \phpbb_functional_test_case
 
 		$this->assertTrue($this->tools()->sql_column_exists('phpbb_minos_withdrawals', 'key_gone_at'));
 		$this->assertSame('0', $this->config_value('minos_moderation_withdrawal_ended'));
+		$this->assertSame($fingerprint . ' 1700000000', $this->config_value('minos_moderation_key_refused'));
 
 		// The consent is off and a text is on record: the next run takes it back.
 		$this->set_config('minos_moderation_consent', '0');
 		$this->run_cron();
 		$this->assertSame(0, $this->count_rows('phpbb_minos_relayed', '1 = 1'), 'withdrawn, and confirmed by the mock');
+		$this->assertSame('', $this->config_value('minos_moderation_key_refused'), 'the gateway knows the key');
 	}
 
 	public function test_a_withdrawal_of_a_replaced_key_is_told_on_every_acp_page_and_ends(): void

@@ -175,14 +175,13 @@ final class OverlapTest extends ReportCase
 	}
 
 	/**
-	 * A claim is dated when it is made, not when the run began: a run that spent minutes on other
-	 * requests would otherwise make claims that look dead, and another run would send them again.
+	 * A key or a gateway address replaced in the database while the run sends withdrawals: the next
+	 * one is given back as it was, and the run stops.
+	 *
+	 * @testWith ["key"]
+	 *           ["address"]
 	 */
-	/**
-	 * A key replaced in the database while the run sends withdrawals: the next one is given back as
-	 * it was, and the run stops.
-	 */
-	public function testAKeyReplacedDuringARunStopsItsWithdrawals(): void
+	public function testAKeyOrAddressReplacedDuringARunStopsItsWithdrawals(string $replaced): void
 	{
 		$queue = $this->board->report_queue;
 		$now = time();
@@ -191,8 +190,15 @@ final class OverlapTest extends ReportCase
 		$this->board->reporter->withdraw_one('phpbb:1', $now);
 		$this->board->reporter->withdraw_one('phpbb:2', $now);
 		$board = $this->board;
-		$this->gateway->script[] = static function () use ($board) {
-			$board->config_text->set(settings::API_KEY, 'wgb2b_inny-klucz-0123456789abcdef');
+		$this->gateway->script[] = static function () use ($board, $replaced) {
+			if ($replaced === 'key')
+			{
+				$board->config_text->set(settings::API_KEY, 'wgb2b_inny-klucz-0123456789abcdef');
+			}
+			else
+			{
+				$board->another_process()->config->set(settings::GATEWAY_URL, 'https://inna-brama.example');
+			}
 			return self::confirmed();
 		};
 
@@ -203,6 +209,10 @@ final class OverlapTest extends ReportCase
 		self::assertSame(array('phpbb:2', 0, $now), array($open[0]['item_id'], (int) $open[0]['attempts'], (int) $open[0]['retry_at']));
 	}
 
+	/**
+	 * A claim is dated when it is made, not when the run began: a run that spent minutes on other
+	 * requests would otherwise make claims that look dead, and another run would send them again.
+	 */
 	public function testAClaimIsDatedByTheClockNotByTheRunsBeginning(): void
 	{
 		$first = $this->wronglyBlocked();

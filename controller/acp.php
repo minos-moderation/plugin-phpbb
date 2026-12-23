@@ -336,7 +336,11 @@ class acp
 
 	/**
 	 * Whether a key is being replaced that texts were relayed under, with no confirmed
-	 * withdrawal of them yet, and that the gateway has not said it does not know.
+	 * withdrawal of them yet. Not of a key the gateway said it does not know (`401` with its own
+	 * `brak_klucza`), until it accepts something under it: the administrator of a revoked key
+	 * can enter a new one at once, and the old key's withdrawal goes on to its end
+	 * ({@see report_store::end_replaced}). Nothing else releases it - not a `403`, not a `401`
+	 * that is not the gateway's (a proxy, a firewall, HTML): that fails closed.
 	 *
 	 * @param string $new_key The key the form carries ('' keeps the current one).
 	 * @return bool
@@ -344,10 +348,9 @@ class acp
 	protected function key_is_replaced($new_key)
 	{
 		$current = $this->settings->key_fingerprint();
-		$error = $this->settings->last_error();
-		$refused_at = ($error !== null && $error['status'] === 401 && $error['code'] === report_store::REVOKED) ? $error['time'] : 0;
 		return $new_key !== '' && $current !== '' && !hash_equals($current, hash('sha256', $new_key))
-			&& $this->reports->texts_relayed_under($current, $refused_at);
+			&& $this->settings->key_unknown_since($current) === 0
+			&& $this->reports->texts_relayed_under($current);
 	}
 
 	/**

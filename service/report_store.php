@@ -502,33 +502,13 @@ class report_store
 	 * that key since: such a key must not be replaced, because only it can take the text back at
 	 * the review.
 	 *
-	 * @param string $key_fp     The key's fingerprint.
-	 * @param int    $refused_at When the gateway last said of a post or a report that it does not
-	 *     know the key, and has accepted nothing since; 0 for never.
+	 * @param string $key_fp The key's fingerprint.
 	 * @return bool
 	 */
-	public function texts_relayed_under($key_fp, $refused_at = 0)
+	public function texts_relayed_under($key_fp)
 	{
 		$fp = self::fingerprint($key_fp);
-		$relayed = $this->relayed();
-		if ($fp === '' || !isset($relayed[$fp]))
-		{
-			return false;
-		}
-		// A key the gateway says is not a key (`401` with the gateway's own `brak_klucza`) may be
-		// revoked: the administrator can enter a new one at once, and the withdrawal goes on to its
-		// end ({@see end_replaced}). Nothing else releases it - not a `403` (`nie_ta_powierzchnia`),
-		// not a `401` that is not the gateway's (a proxy, a firewall, HTML): that fails closed. The
-		// reference is the EARLIEST refusal of any open withdrawal of everything for the key,
-		// whatever was answered since; a text that left under the key after it shows that the key
-		// works, and locks again. Without such a withdrawal (the consent stands) it is the refusal of
-		// a post or a report.
-		$result = $this->db->sql_query('SELECT MIN(refused_at) AS first_at FROM ' . $this->withdrawals . "
-			WHERE scope = '" . self::ALL . "' AND status = '" . self::QUEUED . "' AND key_fp = '" . $fp . "' AND refused_at > 0");
-		$row = $this->db->sql_fetchrow($result);
-		$this->db->sql_freeresult($result);
-		$first = ($row && (int) $row['first_at'] > 0) ? (int) $row['first_at'] : (int) $refused_at;
-		return $relayed[$fp] > $first;
+		return $fp !== '' && isset($this->relayed()[$fp]);
 	}
 
 	/**
@@ -644,8 +624,8 @@ class report_store
 	{
 		// `refused_at` is the FIRST time the gateway said `brak_klucza` and is never reset: it is
 		// set only by that answer and only while it is 0, whatever the retries in between answer
-		// (a `503`, no answer, a `403`, a `401` that is not the gateway's). A text that left after
-		// it is newer than it for good, and locks the key again ({@see texts_relayed_under}).
+		// (a `503`, no answer, a `403`, a `401` that is not the gateway's). The 30
+		// days of {@see end_refused} count from it.
 		$revoked = ((int) $http_status === 401 && self::code($error_code) === self::REVOKED);
 		$this->db->sql_query('UPDATE ' . $this->withdrawals . ' SET '
 			. ($revoked ? 'refused_at = CASE WHEN refused_at > 0 THEN refused_at ELSE ' . (int) $now . ' END, ' : '')
@@ -767,10 +747,10 @@ class report_store
 	}
 
 	/**
-	 * Ends, unconfirmed, the open withdrawals whose key is not the forum's any more, 30 days after
-	 * it was found gone or after the gateway FIRST said that it does not know it (`401`,
-	 * `brak_klucza`), whichever comes first: nothing can send them, and the key had that long to
-	 * come back.
+	 * Ends, unconfirmed, the open withdrawals of every key that was found gone 30 days ago:
+	 * nothing can send them, and the key had that long to come back. All of a key's end together,
+	 * and with them the record of its texts: it has sent none since, so nothing is queued or told
+	 * again. A refusal it got before does not shorten the 30 days.
 	 *
 	 * @param string $key_fp The current key's fingerprint, '' for none.
 	 * @param int    $cutoff Unix seconds.
@@ -780,13 +760,22 @@ class report_store
 	public function end_replaced($key_fp, $cutoff)
 	{
 		$ended = array(self::ALL => 0, self::ONE => 0);
-		foreach ($this->select($this->withdrawals, "status = '" . self::QUEUED . "' AND key_fp <> '' AND key_fp <> '" . self::fingerprint($key_fp) . "'
-			AND ((key_gone_at > 0 AND key_gone_at < " . (int) $cutoff . ') OR (' . self::is_refused() . ' AND refused_at < ' . (int) $cutoff . '))',
-			'withdrawal_id', 'withdrawal_id', 1000) as $row)
+		$open = $this->select($this->withdrawals, "status = '" . self::QUEUED . "' AND key_gone_at > 0
+			AND key_fp <> '' AND key_fp <> '" . self::fingerprint($key_fp) . "'", 'withdrawal_id', 'withdrawal_id', 1000);
+		$over = array();
+		foreach ($open as $row)
 		{
-			$gone = (int) $row['key_gone_at'];
-			$ended[($row['scope'] === self::ALL) ? self::ALL : self::ONE] += $this->end_withdrawal($row,
-				max((int) $row['refused_at'], ($gone < (int) $cutoff) ? $gone : 0));
+			if ((int) $row['key_gone_at'] < (int) $cutoff)
+			{
+				$over[(string) $row['key_fp']] = true;
+			}
+		}
+		foreach ($open as $row)
+		{
+			if (isset($over[(string) $row['key_fp']]))
+			{
+				$ended[($row['scope'] === self::ALL) ? self::ALL : self::ONE] += $this->end_withdrawal($row, null);
+			}
 		}
 		return $ended;
 	}
@@ -824,10 +813,11 @@ class report_store
 
 	/**
 	 * Deletes one open withdrawal nobody can confirm; with one of everything goes the record of
-	 * the texts its key relayed up to a moment. One of a single item says nothing about the others.
+	 * the texts its key relayed, up to a moment if one is given. One of a single item says nothing
+	 * about the others.
 	 *
 	 * @param array<string,mixed> $row   The withdrawal.
-	 * @param int                 $until Unix seconds.
+	 * @param int|null            $until Unix seconds; null for all of them.
 	 * @return int 1, or 0 when it is not open any more.
 	 */
 	protected function end_withdrawal(array $row, $until)
@@ -836,8 +826,8 @@ class report_store
 		$ended = (int) $this->db->sql_affectedrows();
 		if ($ended > 0 && $row['scope'] === self::ALL && $this->relayed !== '')
 		{
-			$this->db->sql_query('DELETE FROM ' . $this->relayed . " WHERE key_fp = '" . self::fingerprint($row['key_fp']) . "'
-				AND relayed_at <= " . (int) $until);
+			$this->db->sql_query('DELETE FROM ' . $this->relayed . " WHERE key_fp = '" . self::fingerprint($row['key_fp']) . "'"
+				. (($until !== null) ? ' AND relayed_at <= ' . (int) $until : ''));
 		}
 		return $ended;
 	}

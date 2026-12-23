@@ -114,6 +114,7 @@ class settings
 	const TEXT_LOST = 'minos_moderation_text_lost';
 	const LEAVING = 'minos_moderation_leaving';
 	const WITHDRAWAL_ENDED = 'minos_moderation_withdrawal_ended';
+	const KEY_REFUSED = 'minos_moderation_key_refused';
 
 	/** The gateway's route a refusal answered ({@see record_error}): posts, reports, withdrawals. */
 	const ROUTE_POSTS = 'oceny';
@@ -501,10 +502,15 @@ class settings
 	 * @param int    $now    Unix seconds.
 	 * @param string $route  The route that refused: {@see ROUTE_POSTS}, {@see ROUTE_REPORTS} or
 	 *     {@see ROUTE_WITHDRAWALS}.
+	 * @param string $key_fp The fingerprint of the key the request went under; '' for the forum's.
 	 * @return void
 	 */
-	public function record_error($status, $code, $now, $route = self::ROUTE_POSTS)
+	public function record_error($status, $code, $now, $route = self::ROUTE_POSTS, $key_fp = '')
 	{
+		if ((int) $status === 401 && $code === report_store::REVOKED)
+		{
+			$this->record_unknown_key($key_fp, $now);
+		}
 		$this->config->set(self::LAST_ERROR, (int) $status . ' ' . $code . ' ' . $route);
 		$this->config->set(self::LAST_ERROR_TIME, (int) $now, false);
 	}
@@ -522,6 +528,55 @@ class settings
 		if ($error !== null && ($error['route'] === $route || $error['status'] === 401))
 		{
 			$this->forget_error();
+		}
+	}
+
+	/**
+	 * Remembers when the gateway FIRST said that it does not know the forum's key (`401` with its
+	 * own `brak_klucza`), apart from the last refusal: from then on the administrator can enter a
+	 * new key at once, whatever is answered or shown since. It ends when the gateway accepts
+	 * something under the key ({@see key_accepted}) or another key is saved. The key's
+	 * fingerprint and the time, never the key.
+	 *
+	 * @param string $key_fp The fingerprint of the key the request went under; '' for the forum's.
+	 * @param int    $now    Unix seconds.
+	 * @return void
+	 */
+	protected function record_unknown_key($key_fp, $now)
+	{
+		$current = $this->key_fingerprint();
+		// Not of a key that is not the forum's any more, not twice, and not in the tables of an
+		// earlier version, whose removal would leave the setting behind.
+		if ($current !== '' && ($key_fp === '' || $key_fp === $current) && isset($this->config[self::KEY_REFUSED])
+			&& $this->key_unknown_since($current) === 0)
+		{
+			$this->config->set(self::KEY_REFUSED, $current . ' ' . (int) $now, false);
+		}
+	}
+
+	/**
+	 * When the gateway first said that it does not know a key.
+	 *
+	 * @param string $key_fp The key's fingerprint.
+	 * @return int Unix seconds; 0 when it did not, or has accepted something under it since.
+	 */
+	public function key_unknown_since($key_fp)
+	{
+		$parts = explode(' ', (string) $this->config[self::KEY_REFUSED]);
+		return ($key_fp !== '' && count($parts) === 2 && $parts[0] === (string) $key_fp) ? (int) $parts[1] : 0;
+	}
+
+	/**
+	 * The gateway itself accepted posts, a report or a withdrawal under a key: it knows the key.
+	 *
+	 * @param string $key_fp The key's fingerprint.
+	 * @return void
+	 */
+	public function key_accepted($key_fp)
+	{
+		if ($this->key_unknown_since($key_fp) > 0)
+		{
+			$this->config->set(self::KEY_REFUSED, '', false);
 		}
 	}
 
@@ -753,6 +808,11 @@ class settings
 			|| $url !== $this->gateway_url() || $profile !== $this->profile())
 		{
 			$this->forget_error();
+		}
+		if ($key !== '' && $key !== $this->api_key() && isset($this->config[self::KEY_REFUSED]))
+		{
+			// It was about the key that goes.
+			$this->config->set(self::KEY_REFUSED, '', false);
 		}
 		$this->config->set(self::ENABLED, empty($values['enabled']) ? 0 : 1);
 		$this->config->set(self::GATEWAY_URL, $url);
