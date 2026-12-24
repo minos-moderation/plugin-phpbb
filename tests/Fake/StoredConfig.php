@@ -33,6 +33,27 @@ class StoredConfig extends \phpbb\config\config
 		parent::set($key, $value, $use_cache);
 	}
 
+	/**
+	 * phpBB compares with the row, not with this object's copy, and inserts a row only for a name
+	 * the copy does not have.
+	 */
+	public function set_atomic($key, $old_value, $new_value, $use_cache = true)
+	{
+		if ($old_value === false || !isset($this[$key]))
+		{
+			$this->set($key, $new_value, $use_cache);
+			return true;
+		}
+		$statement = $this->db->pdo->prepare('UPDATE ' . $this->table . ' SET config_value = ? WHERE config_name = ? AND config_value = ?');
+		$statement->execute(array((string) $new_value, $key, (string) $old_value));
+		if ($statement->rowCount() === 0)
+		{
+			return false;
+		}
+		parent::set($key, $new_value, $use_cache);
+		return true;
+	}
+
 	public function delete($key, $use_cache = true)
 	{
 		$this->db->pdo->prepare('DELETE FROM ' . $this->table . ' WHERE config_name = ?')->execute(array($key));

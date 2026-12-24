@@ -18,8 +18,8 @@ namespace minos\moderation\service;
  */
 class settings_reader
 {
-	/** The `config` rows the reports and the withdrawals depend on. */
-	const NAMES = array(settings::ENABLED, settings::GATEWAY_URL, settings::PROFILE, settings::CONSENT, settings::LEAVING);
+	/** The `config` rows the reports, the withdrawals and the key field's lock depend on. */
+	const NAMES = array(settings::ENABLED, settings::GATEWAY_URL, settings::PROFILE, settings::CONSENT, settings::LEAVING, settings::KEY_REFUSED);
 
 	/** @var \phpbb\db\driver\driver_interface */
 	protected $db;

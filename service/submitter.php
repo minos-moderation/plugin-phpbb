@@ -109,20 +109,25 @@ class submitter
 	/** @var verdict_applier */
 	protected $applier;
 
+	/** @var settings_reader */
+	protected $reader;
+
 	/**
 	 * @param settings            $settings  The administrator's settings.
 	 * @param pending_store       $store     The pending rows.
 	 * @param forum               $forum     phpBB's posts.
 	 * @param transport_interface $transport HTTP.
 	 * @param verdict_applier     $applier   For the failure mode.
+	 * @param settings_reader     $reader    The settings as they are now.
 	 */
-	public function __construct(settings $settings, pending_store $store, forum $forum, transport_interface $transport, verdict_applier $applier)
+	public function __construct(settings $settings, pending_store $store, forum $forum, transport_interface $transport, verdict_applier $applier, settings_reader $reader)
 	{
 		$this->settings = $settings;
 		$this->store = $store;
 		$this->forum = $forum;
 		$this->transport = $transport;
 		$this->applier = $applier;
+		$this->reader = $reader;
 	}
 
 	/**
@@ -384,7 +389,7 @@ class submitter
 			$accepted = $this->accepted_ids($data);
 			if ($accepted)
 			{
-				$this->settings->key_accepted($this->settings->key_fingerprint());
+				$this->settings->key_accepted($this->reader->read());
 			}
 			$missing = array();
 			foreach ($batch as $entry)
@@ -420,7 +425,7 @@ class submitter
 
 		// A refusal that retrying will not fix.
 		$code = ($code !== '') ? $code : (($status >= 300 && $status < 400) ? self::ERROR_REDIRECT : 'http_' . $status);
-		$this->settings->record_error($status, $code, $now);
+		$this->settings->record_error($status, $code, $now, settings::ROUTE_POSTS, $this->reader->read());
 		$this->forum->log_refusal($status, $code);
 
 		$element = (isset($error['element']) && is_int($error['element'])) ? $error['element'] : null;

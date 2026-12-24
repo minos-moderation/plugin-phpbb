@@ -6,6 +6,7 @@ use minos\moderation\ext;
 use minos\moderation\service\report_store;
 use minos\moderation\service\settings;
 use minos\moderation\tests\Fake\Board;
+use minos\moderation\tests\Fake\ClockedSender;
 use minos\moderation\tests\Fake\Extension;
 
 /**
@@ -15,6 +16,11 @@ use minos\moderation\tests\Fake\Extension;
 final class LeavingTest extends ReportCase
 {
 	const KEY_B = 'wgb2b_nowy-klucz-B-0123456789abcdef0123456789';
+
+	protected function tearDown(): void
+	{
+		ClockedSender::$ahead = 0;
+	}
 
 	/**
 	 * A text relayed under the key, the consent on.
@@ -80,13 +86,21 @@ final class LeavingTest extends ReportCase
 		self::assertSame(array('WD(all)'), $this->trace());
 	}
 
-	public function testATextOnItsWayDuringADisablingIsWithdrawnByTheRunThatSentIt(): void
+	/**
+	 * Also when that run's clock reads an earlier moment than the disabling's.
+	 *
+	 * @testWith [0]
+	 *           [1]
+	 *           [60]
+	 */
+	public function testATextOnItsWayDuringADisablingIsWithdrawnByTheRunThatSentIt(int $behind): void
 	{
 		$this->consent(true);
 		$id = $this->wronglyBlocked();
 		$this->gateway->requests = array();
 		$manager = $this->manager();
-		$this->gateway->script[] = static function () use ($manager) {
+		$this->gateway->script[] = static function () use ($manager, $behind) {
+			ClockedSender::$ahead = -$behind;
 			$manager->disable_step(false);
 			// No answer: the text may have arrived.
 			return null;

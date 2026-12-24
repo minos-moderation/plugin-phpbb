@@ -2,10 +2,13 @@
 
 namespace minos\moderation\tests\Report;
 
+use minos\moderation\controller\acp;
 use minos\moderation\service\pending_store;
 use minos\moderation\service\report_store;
 use minos\moderation\service\settings;
 use minos\moderation\tests\Fake\Board;
+use minos\moderation\tests\Fake\FormRequest;
+use minos\moderation\tests\Fake\MemoryTemplate;
 use minos\moderation\tests\Fake\RecordingTransport;
 use PHPUnit\Framework\TestCase;
 
@@ -226,5 +229,51 @@ abstract class ReportCase extends TestCase
 	protected function consent(bool $on): void
 	{
 		$this->board->configure(array(settings::CONSENT => $on ? 1 : 0));
+	}
+
+	/** @var MemoryTemplate What the settings page last showed. */
+	protected $template;
+
+	/** The settings page, opened. */
+	protected function display(): MemoryTemplate
+	{
+		return $this->form(array());
+	}
+
+	/**
+	 * The settings page, saved: a ready extension's form, the consent as it is.
+	 *
+	 * @param array<string,string> $fields The fields that differ.
+	 * @return void
+	 */
+	protected function save(array $fields): void
+	{
+		$this->form($fields + array('submit' => '1'));
+	}
+
+	/**
+	 * @param array<string,string> $fields The form's fields.
+	 * @return MemoryTemplate What the page shows.
+	 */
+	protected function form(array $fields): MemoryTemplate
+	{
+		$fields += array(
+			'minos_enabled'     => '1',
+			'minos_gateway_url' => Board::GATEWAY,
+			'minos_profile'     => 'forum_adult',
+			'minos_fail_mode'   => 'fail-closed',
+			'minos_timeout_min' => '20',
+			'minos_censored'    => 'publish',
+			'minos_blocked'     => 'hold',
+		);
+		if (!isset($fields['minos_consent']))
+		{
+			$fields['minos_consent'] = $this->board->settings->consent() ? '1' : '0';
+		}
+		$this->template = new MemoryTemplate();
+		$controller = new acp($this->board->settings, $this->board->store, $this->board->forum, $this->board->reporter, $this->board->report_queue, $this->board->settings_reader,
+			new FormRequest($fields), $this->template, $this->board->language, $this->board->log, $this->board->user, new \phpbb\controller\helper(), './', 'php');
+		$controller->display('index.php?i=1');
+		return $this->template;
 	}
 }

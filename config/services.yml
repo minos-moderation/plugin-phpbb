@@ -73,6 +73,7 @@ services:
             - '@minos.moderation.forum'
             - '@minos.moderation.transport'
             - '@minos.moderation.applier'
+            - '@minos.moderation.settings_reader'
 
     minos.moderation.report_sender:
         class: minos\moderation\service\report_sender
@@ -165,6 +166,7 @@ services:
             - '@minos.moderation.forum'
             - '@minos.moderation.reporter'
             - '@minos.moderation.report_store'
+            - '@minos.moderation.settings_reader'
             - '@request'
             - '@template'
             - '@language'

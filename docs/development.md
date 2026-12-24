@@ -25,7 +25,7 @@ The repository root is the extension root: phpBB loads it from `ext/minos/modera
 | `service/reporter.php`, `service/report_store.php` | A decision becomes a report in the durable queue (`minos_reports`), once; the withdrawal queue (`minos_withdrawals`); the record of the keys a text left under (`minos_relayed`): R2, R3, R5, R6. |
 | `service/report_sender.php` | `POST /api/v1/b2b/zgloszenia` and `.../zgloszenia/wycofanie` and every class of answer: R3, R4, R6. |
 | `service/settings.php` | The settings, read defensively (an unknown value never publishes). |
-| `service/settings_reader.php` | The settings as the database holds them now, past phpBB's copy of the configuration: read before each report and each run of withdrawals (R3, R6, R7). |
+| `service/settings_reader.php` | The settings as the database holds them now, past phpBB's copy of the configuration: read before each report and each run of withdrawals (R3, R6, R7), and before the refusal of a key is recorded, cleared or acted on in the ACP. |
 | `platform/forum.php` | Every phpBB operation on posts: the one class to check when phpBB changes. |
 | `cron/sweeper.php` | Every 5 minutes: time-outs, retries, leftovers, pruning. |
 | `acp/`, `controller/acp.php`, `adm/style/` | The ACP page. |
@@ -472,13 +472,24 @@ verdict, and withdrawing consent"); this is how phpBB carries them out.
   it (`minos_relayed`) after its last confirmed `wszystkie` - unless the gateway said that it does
   not know the key: `401` with its own JSON code `brak_klucza`, to a post, a report or a withdrawal.
   The FIRST such answer is kept apart from the last refusal the ACP shows (`settings::KEY_REFUSED`: the
-  key's fingerprint and the time), so the release lasts whatever is answered, sent or saved since
-  (`ReviewFixesTest::testARevokedKeyCanBeReplacedWhateverFollowsItsFirstRefusal`). Only two things end
+  key's fingerprint, the time and the SHA-256 of the gateway's address that said it), so the
+  release lasts whatever is answered, sent or saved since
+  (`ReviewFixesTest::testARevokedKeyCanBeReplacedWhateverFollowsItsFirstRefusal`). Only this ends
   it: the gateway accepts something under the key (`settings::key_accepted`: a `202` that names an
   item, a report's `200` with its `przekazanie`, a confirmed withdrawal;
-  `testAnythingTheGatewayAcceptsUnderTheKeyEndsTheRelease`), or another key is saved. Nothing else
-  releases the lock - not a `403` (`nie_ta_powierzchnia`), not a `401` that is not the gateway's
-  (HTML, a proxy, another code): fail closed. What the old key relayed, also after that first
+  `testAnythingTheGatewayAcceptsUnderTheKeyEndsTheRelease`), another key is saved, or a run finds
+  that the forum has another key (`forget_refusal_of_another_key`, from `follow_replaced_keys`): a
+  key set back in the database is then to be refused anew; one changed and set back between two runs
+  is not noticed. The refusal holds at its own address only (`key_unknown_since` with the address of
+  the form): under another one the key may be known, so a form that changes both is refused until
+  the address is saved and the gateway there refuses the key. One recorded by an earlier version, or
+  carried over by the migration, names no address and holds for any. The record is read from the
+  database (`settings_reader`) when the form is saved, and before it is written or cleared, and
+  changed only if it is still the one read (`config::set_atomic`), because a cron run under way
+  has the configuration of its beginning: it neither misses a refusal recorded since nor clears
+  the one of a newer key (`KeyReleaseTest`).
+  Nothing else releases the lock - not a `403` (`nie_ta_powierzchnia`), not a
+  `401` that is not the gateway's (HTML, a proxy, another code): fail closed. What the old key relayed, also after that first
   refusal, is then protected by its record and its withdrawal, which goes on to its own end
   (`testATextSentAfterTheRefusalKeepsItsOwnWithdrawal`,
   `testTheFirstRefusalSurvivesAnyAnswerBetweenTwoRefusals`: a withdrawal's `refused_at` is set once,
@@ -504,7 +515,8 @@ verdict, and withdrawing consent"); this is how phpBB carries them out.
     is queued, and `send_report` reads it after each claim. `enable_step` clears it.
   - *Then everything is withdrawn* (`report_sender::withdraw_now`): one request of 10 s, for the
     newest `wszystkie` of the current key, due or not, before any single one. While a text is in
-    flight a confirmation does not cover it: the withdrawal stays open and due, it is asked for
+    flight a confirmation does not cover it: the withdrawal stays open and due at any moment
+    (`retry_at` 0, because the run that sent the text compares by its own clock), it is asked for
     once more when the text was answered meanwhile, and otherwise by the run that sent the text.
     `disable_step` asks only when the consent is on or something is on record or open;
     `purge_step` whenever a key is set, also without the tables
@@ -629,7 +641,7 @@ in phpBB 3.3 with the same parameters; a new one belongs in the API list below.
 | `tests/Posting` | Which posts are held (every post covered; one without text to assess - each F7 fixture of the real formatter, and a text of marks without a base letter (U+034F, U+FE0F, U+0301 with U+20DD), in both modes - the failure mode at once and no request; an address a reader sees sent with its link; an image's or a video's address neither counted in `links` nor in `link_domains`, a linked image counted as its link, a text that is not XML counting every link; an image's title beside text only; only members of the chosen groups - a pending request to join, a guest, a damaged or stale value); edits; the MCP queue mark. |
 | `tests/Cron` | Time-outs in both modes, retries, leftovers, pruning (also switched off, which does nothing else), the interval; a run that stops after the first answer asking to wait (`503`, `429`, no answer) and sends the rest after the pause. |
 | `tests/Acp` | `VerdictStatsTest`: posted, delivered through the webhook, read on the page - P50/P95 by nearest rank and the counts of the last 7 days, the wait from the 202 to the delivery, an edit forgetting it, no gateway request. Saving, validation (a group the board has not), the group list, the key and secret never shown, the webhook URL without a session id, the gateway's pause with its hour (never the key or a body), what is missing (on the page and, `AcpNoticeTest`, on every ACP page), switching on again re-sending what waited. |
-| `tests/Report` | `ReportDecisionTest`: R1 (a moderator's restore, hide and disapproval; never a post without a verdict, the extension's own decisions - also in the guest's request -, a non-moderator, an author, the gateway's own label, a switched-off plugin), R2 (the row's fields), R5 (an event repeated, a reversal, a retry), R3's default and the stored text. `ReportSenderTest`: the request's exact shape, the consent read when sent, every answer of R4, the backoff, the run that stops, the 30 days, a failing row. `ReviewFixesTest`: the review's findings (a withdrawal under another key, the key change refused, a topic soft-deleted whole, the consent off only after its withdrawal, a failing prune, an uninstall with a text in flight, no raw markup in the consent text). `WithdrawalTest`: the consent form, R6 (retries on every answer, a `4xx` that stays, switched off, a restart, a failing row, a report in flight) and R7 (`ext::purge_step`). `OverlapTest`: what another request changes while a run waits for the gateway (the consent, the switch, the key, the row; two runs), by `Board::another_process()`, a second copy of the configuration on the same database. `LeavingTest`: disabling and deleting the data (the order, a text on its way, each answer that confirms nothing, the tables of 0.2.0, an interrupted disabling), through `tests/Fake/Extension.php`. `RelayedRecordTest`: what locks the key, a consent off in the database only, the thirty days, withdrawals that cover nothing, the migration from 0.2.0. Only fakes: the recording transport and the board; the same routes over HTTP, on the mock, are in `tests/EndToEnd`. |
+| `tests/Report` | `ReportDecisionTest`: R1 (a moderator's restore, hide and disapproval; never a post without a verdict, the extension's own decisions - also in the guest's request -, a non-moderator, an author, the gateway's own label, a switched-off plugin), R2 (the row's fields), R5 (an event repeated, a reversal, a retry), R3's default and the stored text. `ReportSenderTest`: the request's exact shape, the consent read when sent, every answer of R4, the backoff, the run that stops, the 30 days, a failing row. `ReviewFixesTest`: the review's findings (a withdrawal under another key, the key change refused, a topic soft-deleted whole, the consent off only after its withdrawal, a failing prune, an uninstall with a text in flight, no raw markup in the consent text). `WithdrawalTest`: the consent form, R6 (retries on every answer, a `4xx` that stays, switched off, a restart, a failing row, a report in flight) and R7 (`ext::purge_step`). `OverlapTest`: what another request changes while a run waits for the gateway (the consent, the switch, the key, the row; two runs), by `Board::another_process()`, a second copy of the configuration on the same database. `LeavingTest`: disabling and deleting the data (the order, a text on its way, each answer that confirms nothing, the tables of 0.2.0, an interrupted disabling), through `tests/Fake/Extension.php`. `RelayedRecordTest`: what locks the key, a consent off in the database only, the thirty days, withdrawals that cover nothing, the migration from 0.2.0. `KeyReleaseTest`: what releases the key field and what does not (another key, another address, a key set back, a run older than the refusal), and how the withdrawals of a replaced key end. Only fakes: the recording transport and the board; the same routes over HTTP, on the mock, are in `tests/EndToEnd`. |
 | `tests/Extension` | phpBB's metadata rules, the migration defaults, the 20-minute floor, the service wiring against the constructors, the route, the bundled client's location. `PackageTest`: packs from the repository's vendor/ and checks every entry, the shipped composer.json, and the unpacked package verifying the signature vector without Composer. |
 | `tests/EndToEnd` | The mock gateway of `client-php` (as Composer installs it) and its worker as real processes; the forum stand-in (`forum_router.php`) serves the real webhook controller over the same SQLite board; `foreign_router.php` answers at the gateway's address as something else would (a 200 naming every item, a 408), which is retried until the mock's 202. A7 after a person's decision over HTTP: a post approved, or edited, before its `[minos:blokuj] [minos:kategoria=samookaleczenie] [minos:dwa-razy]` verdict - delivered twice, one report each, the approval and the new text's own verdict standing; none without `wsparcie`. `ReportRoutesTest` (the mock of v0.3.0, the report and withdrawal routes over the real cURL transport, through `mock_error_router.php`, which adds the mock-only `X-Minos-Mock-Error` header): a report with and without consent (`przekazanie` `przekazane`, `bez_tresci`, `wylaczone`, `odrzucone`), a withdrawal of one item and of everything taking the relayed text out of the mock's `relayed.json`, the three key-store `503`s on a report and on a withdrawal (queued, resent after the `Retry-After` the mock names, the key untouched), and a key the mock does not know (`401 brak_klucza`) releasing the key-change lock. What it cannot test: the real gateway, the review's own retention, and a revoked key that the real gateway answers differently from the mock |
 | `tests/functional` | Not in `vendor/bin/phpunit`: the extension's package on a live phpBB 3.3 board with phpBB's own harness and the mock gateway (see "The live board"). |
@@ -920,7 +932,9 @@ Checked on 2026-09-30 against phpBB's own source, branch `3.3.x` at commit `6c75
 - `log_interface::add()` with the `mod` and `critical` modes; `language::lang()` returning a
   missing key as itself; `add_mod_info()` loading `info_acp_*` / `info_mcp_*` files;
 - `db\driver\driver_interface` (the members in the stub; nested transactions),
-  `config`, `config\db_text`, `request_interface::raw_variable()`, `auth::acl_get()` with
+  `config` (`set_atomic($key, $old_value, $new_value, $use_cache)`: an `UPDATE` on condition of the
+  stored value, not of the loaded copy; it inserts a name the copy does not have),
+  `config\db_text`, `request_interface::raw_variable()`, `auth::acl_get()` with
   `a_`, `m_` and `f_noapprove`, `controller\helper::route()` with `append_sid()` and an empty
   session id, `make_forum_select()`, `add_form_key()` / `check_form_key()`;
 - the user groups: `GROUPS_TABLE` (`group_type`, `GROUP_SPECIAL` = 3 for the groups phpBB

@@ -53,6 +53,23 @@ class config implements \ArrayAccess
 
 	/**
 	 * @param string $key
+	 * @param mixed  $old_value False for any.
+	 * @param mixed  $new_value
+	 * @param bool   $use_cache
+	 * @return bool Whether it was changed.
+	 */
+	public function set_atomic($key, $old_value, $new_value, $use_cache = true)
+	{
+		if ($old_value !== false && isset($this->values[$key]) && (string) $this->values[$key] !== (string) $old_value)
+		{
+			return false;
+		}
+		$this->values[$key] = $new_value;
+		return true;
+	}
+
+	/**
+	 * @param string $key
 	 * @param bool   $use_cache
 	 * @return void
 	 */

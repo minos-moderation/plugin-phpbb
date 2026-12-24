@@ -456,14 +456,16 @@ kluczem (wpis w dzienniku błędów podaje samą liczbę).
 **Unieważniony klucz możesz zmienić od razu.** Blokadę zdejmuje bez potwierdzenia tylko jedna
 odpowiedź: pierwsze `401` z kodem bramy `brak_klucza` (brama nie zna klucza), na post, zgłoszenie
 albo wycofanie. Od tej chwili nowy klucz możesz wpisać w każdym momencie, cokolwiek brama odpowie
-później i cokolwiek innego zapiszesz w ustawieniach; blokada wraca dopiero, gdy brama przyjmie coś pod
-starym kluczem, bo wtedy klucz działa i może wycofać swoje teksty. Wycofanie dla starego klucza
-zostaje w kolejce i idzie do swojego końca (30 dni od zmiany, patrz „Zadanie cron”), a panel mówi, że
-teksty przekazane pod tym kluczem trzeba wycofać u operatora bramy. Blokady nie zdejmuje `403`
-(`nie_ta_powierzchnia`), `401` spoza bramy (serwer pośredniczący, zapora, HTML, inny kod) ani błąd
-serwera. Zgodę wyłącza się dopiero po
-zakolejkowaniu jej wycofania: gdy zapis się nie powiedzie, zgoda zostaje włączona, a ponowny zapis
-ponawia próbę.
+później i cokolwiek innego poza adresem bramy zapiszesz w ustawieniach; blokada wraca dopiero, gdy
+brama przyjmie coś pod starym kluczem, bo wtedy klucz działa i może wycofać swoje teksty. Odmowa
+dotyczy adresu bramy, z którego przyszła: gdy zmieniasz też adres, zapisz najpierw sam adres, a
+nowy klucz wpiszesz po odmowie spod nowego adresu. Klucz podmieniony w bazie danych i przywrócony
+też czeka na nową odmowę. Wycofanie dla starego klucza zostaje w kolejce i idzie do swojego końca
+(30 dni od zmiany, patrz „Zadanie cron”), a panel mówi, że teksty przekazane pod tym kluczem
+trzeba wycofać u operatora bramy. Blokady nie zdejmuje `403` (`nie_ta_powierzchnia`), `401` spoza
+bramy (serwer pośredniczący, zapora, HTML, inny kod) ani błąd serwera. Zgodę wyłącza się dopiero
+po zakolejkowaniu jej wycofania: gdy zapis się nie powiedzie, zgoda zostaje włączona, a ponowny
+zapis ponawia próbę.
 
 **Przed unieważnieniem klucza albo usunięciem rozszerzenia wycofaj zgodę** i poczekaj, aż
 strona ustawień przestanie pokazywać oczekujące wycofania: unieważniony klucz niczego nie
@@ -474,7 +476,8 @@ przechowywania. Menedżer rozszerzeń pilnuje tego sam, ale tylko raz i bez czek
   trwa), a potem wysyła wycofanie wszystkiego — jedno żądanie z limitem 10 sekund, najwyżej dwa,
   gdy w tym czasie odpowiedziało zgłoszenie z tekstem. Pyta bramę, gdy zgoda jest włączona, wysłano
   jakikolwiek tekst albo czeka wycofanie. Tekst, który był wtedy w drodze, wycofuje jeszcze raz
-  przebieg, który go wysłał. Samo ustawienie zgody zostaje takie, jakie było: jeśli była włączona, po
+  przebieg, który go wysłał, jeśli brama potwierdziła tamto wycofanie; jeśli nie, wycofanie czeka na
+  ponowne włączenie rozszerzenia (patrz niżej). Samo ustawienie zgody zostaje takie, jakie było: jeśli była włączona, po
   ponownym włączeniu rozszerzenia teksty z nowych zgłoszeń znów są przekazywane. Aby tak nie było,
   przed wyłączeniem odznacz „Przekazuj tekst do recenzji”.
 - **Usuń dane** wysyła wycofanie wszystkiego zawsze, gdy jest klucz — także przy wyłączonej

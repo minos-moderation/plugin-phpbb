@@ -658,7 +658,7 @@ final class AcpControllerTest extends TestCase
 
 	private function show(FormRequest $request, ?\phpbb\controller\helper $helper = null): void
 	{
-		$controller = new acp($this->board->settings, $this->board->store, $this->board->forum, $this->board->reporter, $this->board->report_queue, $request, $this->template, $this->board->language,
+		$controller = new acp($this->board->settings, $this->board->store, $this->board->forum, $this->board->reporter, $this->board->report_queue, $this->board->settings_reader, $request, $this->template, $this->board->language,
 			$this->board->log, new \phpbb\user(), $helper ?: new \phpbb\controller\helper(), './', 'php');
 		$controller->display('index.php?i=minos');
 	}

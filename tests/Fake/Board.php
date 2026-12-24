@@ -152,6 +152,9 @@ class Board
 	/** @var int */
 	protected $next_topic = 100;
 
+	/** @var int Copies made by {@see another_process}. */
+	protected static $processes = 0;
+
 	/**
 	 * A board on a database, with the extension set up and ready.
 	 *
@@ -191,10 +194,10 @@ class Board
 			new \phpbb\report\handler_factory($board->reports), $board->user, $board->auth, self::PREFIX . 'reports_reasons');
 		$board->transport = $transport ?: new RecordingTransport();
 		$board->applier = new verdict_applier($board->settings, $board->store, $board->forum, $board->db);
-		$board->submitter = new submitter($board->settings, $board->store, $board->forum, $board->transport, $board->applier);
+		$board->settings_reader = new settings_reader($board->db, $board->config_text, self::PREFIX . 'config');
+		$board->submitter = new submitter($board->settings, $board->store, $board->forum, $board->transport, $board->applier, $board->settings_reader);
 		$board->receiver = new receiver($board->settings, $board->store, $board->applier);
 		$board->report_queue = new report_store($board->db, self::PREFIX . 'minos_reports', self::PREFIX . 'minos_withdrawals', self::PREFIX . 'minos_relayed');
-		$board->settings_reader = new settings_reader($board->db, $board->config_text, self::PREFIX . 'config');
 		$board->report_sender = new ClockedSender($board->settings, $board->report_queue, $board->transport, $board->settings_reader, $board->forum);
 		$board->reporter = new reporter($board->settings, $board->store, $board->report_queue, $board->forum, $board->db);
 		$board->decisions = new decisions($board->settings, $board->reporter, $board->forum, $board->auth, $board->user);
@@ -285,6 +288,8 @@ class Board
 	public function another_process()
 	{
 		$other = clone $this;
+		// Topics of its own: both may post.
+		$other->next_topic += 1000 * ++self::$processes;
 		$other->config = new StoredConfig($this->db, self::PREFIX . 'config');
 		$other->settings = new settings($other->config, $this->config_text);
 		$other->rewire_services();
@@ -760,7 +765,7 @@ class Board
 	protected function rewire_services()
 	{
 		$this->applier = new verdict_applier($this->settings, $this->store, $this->forum, $this->db);
-		$this->submitter = new submitter($this->settings, $this->store, $this->forum, $this->transport, $this->applier);
+		$this->submitter = new submitter($this->settings, $this->store, $this->forum, $this->transport, $this->applier, $this->settings_reader);
 		$this->receiver = new receiver($this->settings, $this->store, $this->applier);
 		$this->report_sender = new ClockedSender($this->settings, $this->report_queue, $this->transport, $this->settings_reader, $this->forum);
 		$this->reporter = new reporter($this->settings, $this->store, $this->report_queue, $this->forum, $this->db);
