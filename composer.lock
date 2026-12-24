@@ -4,7 +4,7 @@
         "Read more about it at https://getcomposer.org/doc/01-basic-usage.md#installing-dependencies",
         "This file is @generated automatically"
     ],
-    "content-hash": "f68b29b1e2e9ac13c9d4b7beae80717c",
+    "content-hash": "5161f3267b110a420e7956ee0152e3b0",
     "packages": [
         {
             "name": "minos-moderation/client-php",
